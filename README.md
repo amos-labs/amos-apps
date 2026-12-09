@@ -28,10 +28,22 @@ Every directory in `apps/<slug>/` ships:
 - `src/app/api/health/route.ts` — health probe for AMOS ECS deploy verification
 - `amos.yaml` + `Dockerfile` — ready for one-call `core:deploy` from the monorepo root (`dockerfile: apps/<slug>/Dockerfile`)
 
+## Build Primitives SDK (`packages/amos-app-sdk`)
+
+Reusable multi-tenant AMOS app primitives (PostgreSQL FORCE RLS + file-dev fallback, JWKS/HS256 auth & entitlement enforcement, canonical `OperationReceipt` v2, unified Portfolio Inbox approvals, and authenticated JSON-RPC 2.0 MCP):
+
+- SDK package: [`packages/amos-app-sdk`](packages/amos-app-sdk/README.md)
+- Reference starter template: [`templates/starter-app`](templates/starter-app)
+- Scaffold CLI: `node scripts/init-app.mjs <app-slug> --name "<Display Name>"`
+
 ## Local Verification
 
 ```bash
-cd apps/amos-law-intake
+# Verify @amos/app-sdk
+cd packages/amos-app-sdk && npm ci && npm run build && npm test
+
+# Verify an app
+cd ../../apps/amos-law-intake
 npm ci
 node --experimental-strip-types --test tests/*.test.mjs
 npm run lint

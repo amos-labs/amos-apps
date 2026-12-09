@@ -1,0 +1,24 @@
+# __APP_NAME__ (`__APP_SLUG__`)
+
+> __APP_DESCRIPTION__
+
+## Pricing & Ecosystem
+- **Version:** 1.0.0
+- **Product Shape:** `standalone-app` (AMOS ecosystem)
+- **Pricing:** __PRICE_SUMMARY__
+- **Checkout / Marketplace:** https://marketplace.amoslabs.com/apps/__APP_SLUG__
+
+## Authentication, Governance & Receipts
+- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
+- **Required Entitlement:** `app.access` (fail-closed HTTP 401/403; explicit preview opt-in via `AMOS_DEMO_MODE=1`)
+- **Receipt Schema:** `amos.receipt.v2` (canonical OperationReceipt v2 with deterministic SHA-256 `receipt_hash`)
+- **Approvals:** High-impact external actions enter the Human Approval Queue (`/api/approvals`) and sync to AMOS Portfolio Inbox.
+
+## Entrypoints
+- `/` — Operational dashboard
+- `/api/health` — Live health & truthful storage mode probe (`postgres` | `file-dev`)
+- `/api/mcp` — Authenticated JSON-RPC 2.0 MCP server (`list_items`, `create_item`, `queue_external_action`)
+- `/api/approvals` — Human approval queue (`GET`, `POST`, `PATCH`)
+- `/api/receipts` — Canonical OperationReceipt v2 ledger (`GET`)
+- `/.well-known/agent.json` — Machine-readable Agent Card
+- `/llms.txt` — This orientation document

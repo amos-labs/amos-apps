@@ -1,0 +1,77 @@
+{
+  "name": "@amos/app-sdk",
+  "version": "0.1.0",
+  "description": "Reusable Build Primitives SDK for AMOS micro-businesses, third-party builder apps, and autonomous agent-built apps (PostgreSQL FORCE RLS, JWKS/HS256 Auth & Entitlements, OperationReceipt v2, Portfolio Inbox Approvals, Authenticated JSON-RPC 2.0 MCP).",
+  "type": "module",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/esm/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js"
+    },
+    "./db": {
+      "types": "./dist/esm/db.d.ts",
+      "import": "./dist/esm/db.js",
+      "require": "./dist/cjs/db.js"
+    },
+    "./auth": {
+      "types": "./dist/esm/auth.d.ts",
+      "import": "./dist/esm/auth.js",
+      "require": "./dist/cjs/auth.js"
+    },
+    "./receipts": {
+      "types": "./dist/esm/receipts.d.ts",
+      "import": "./dist/esm/receipts.js",
+      "require": "./dist/cjs/receipts.js"
+    },
+    "./approvals": {
+      "types": "./dist/esm/approvals.d.ts",
+      "import": "./dist/esm/approvals.js",
+      "require": "./dist/cjs/approvals.js"
+    },
+    "./mcp": {
+      "types": "./dist/esm/mcp.d.ts",
+      "import": "./dist/esm/mcp.js",
+      "require": "./dist/cjs/mcp.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build:esm": "tsc -p tsconfig.esm.json",
+    "build:cjs": "tsc -p tsconfig.cjs.json",
+    "build:meta": "node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/esm',{recursive:true}); fs.mkdirSync('dist/cjs',{recursive:true}); fs.writeFileSync('dist/esm/package.json', JSON.stringify({type:'module'},null,2)+'\\n'); fs.writeFileSync('dist/cjs/package.json', JSON.stringify({type:'commonjs'},null,2)+'\\n');\"",
+    "build": "npm run clean && npm run build:esm && npm run build:cjs && npm run build:meta",
+    "prepare": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs"
+  },
+  "keywords": [
+    "amos",
+    "mcp",
+    "postgres",
+    "rls",
+    "receipts",
+    "approvals",
+    "jwks",
+    "ai-agents"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.11.14",
+    "typescript": "^5.8.3"
+  }
+}

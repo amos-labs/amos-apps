@@ -1,0 +1,8 @@
+name: __APP_SLUG__
+services:
+  - name: web
+    dockerfile: apps/__APP_SLUG__/Dockerfile
+    public: true
+    port: 3000
+    health_check:
+      path: /api/health
