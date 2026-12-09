@@ -1,0 +1,82 @@
+{
+  "schema_version": "1.0.0",
+  "name": "AMOS CRM & Marketing Funnel",
+  "slug": "amos-crm-funnel",
+  "description": "Standalone AI-operated CRM, human-approved SES campaign studio, and first-party Stripe Connect revenue attribution workspace replacing the retired SSR /crm and /marketing routes.",
+  "version": "1.0.0",
+  "product_shape": "standalone-app",
+  "ecosystem": "amos",
+  "target_buyer": "Owner-run SMBs, agencies, and AMOS micro-business operators seeking fast governed CRM, email nurture campaigns, and first-party Stripe revenue attribution without bloated legacy SaaS.",
+  "pricing": {
+    "summary": "Included with AMOS · $79/mo standalone commercial license",
+    "included_with_amos": true,
+    "standalone_monthly_usd": 79,
+    "billing_model": "stripe_connect_subscription",
+    "checkout_url": "https://marketplace.amoslabs.com/apps/amos-crm-marketing"
+  },
+  "capabilities": [
+    "pipeline_kanban_crm",
+    "one_click_stage_advancement",
+    "ses_nurture_campaign_drafting",
+    "human_approval_gate_for_outbound_sends",
+    "first_party_stripe_connect_attribution",
+    "immutable_governance_receipt_log",
+    "json_rpc_2_0_mcp_server"
+  ],
+  "mcp_endpoint": "/api/mcp",
+  "mcp_tools": [
+    {
+      "name": "list_leads",
+      "description": "List CRM leads with optional filtering by stage (new, contacted, proposal, won), source (Organic, X/LinkedIn, Referral, Direct), or segment (all_leads, quiet_30d, proposals_open).",
+      "mutates_state": false,
+      "requires_human_approval": false
+    },
+    {
+      "name": "upsert_lead",
+      "description": "Create or update a lead matched by id or email, logging an immutable CRM audit receipt and syncing Stripe Connect attribution on 'won'.",
+      "mutates_state": true,
+      "requires_human_approval": false
+    },
+    {
+      "name": "draft_campaign",
+      "description": "Draft an email/nurture campaign targeting all_leads, quiet_30d, or proposals_open. Always parks in pending_approval for explicit human sign-off.",
+      "mutates_state": true,
+      "requires_human_approval": true
+    },
+    {
+      "name": "get_funnel_metrics",
+      "description": "Retrieve live open pipeline value, won Stripe MRR, win rate, stage breakdown, first-party source attribution, and pending approval counts.",
+      "mutates_state": false,
+      "requires_human_approval": false
+    }
+  ],
+  "auth_contract": {
+    "workspace_access": "AMOS tenant session or standalone commercial API token via Authorization: Bearer <token>",
+    "mcp_transport": "HTTP POST JSON-RPC 2.0 at /api/mcp",
+    "actor_attribution": "All mutations log an actor identifier (human:<email>, agent:<name>, or mcp:agent) into the immutable governance receipt log."
+  },
+  "governance_rails": {
+    "policy_id": "SES_APPROVAL_GATE_V1",
+    "outbound_email_rule": "All campaigns created via UI, REST POST /api/campaigns, or MCP draft_campaign MUST enter status 'pending_approval'. Unapproved blasts are strictly blocked.",
+    "human_approval_required_actions": [
+      "campaign.approve_and_send"
+    ],
+    "receipt_logging": "Every lead write, stage advance, campaign draft, approval/rejection decision, and MCP metrics read produces a timestamped GovernanceReceipt."
+  },
+  "entrypoints": {
+    "web_ui": "/",
+    "health": "/api/health",
+    "leads_api": "/api/leads",
+    "campaigns_api": "/api/campaigns",
+    "receipts_api": "/api/receipts",
+    "mcp": "/api/mcp",
+    "llms_txt": "/llms.txt",
+    "agent_context": "/agent-context.md"
+  },
+  "ecosystem_links": {
+    "amos_home": "https://amoslabs.com",
+    "amos_marketplace": "https://marketplace.amoslabs.com",
+    "app_listing": "https://marketplace.amoslabs.com/apps/amos-crm-marketing",
+    "whitepaper": "https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md"
+  }
+}

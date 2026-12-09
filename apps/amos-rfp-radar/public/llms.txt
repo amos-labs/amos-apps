@@ -1,0 +1,30 @@
+# AMOS RFP Radar (`amos-rfp-radar`)
+> RFP Opportunity Radar & Bid-Prep Desk — standalone AMOS micro-business for GovCon, commercial contractors, law firms, agencies, and training academies.
+
+## What This App Does
+`amos-rfp-radar` provides a visual bid board, amendment delta inspector, SOW/PWS evidence packet checklist, and human-gated Go/No-Go approval desk sitting cleanly on top of AMOS Managed Platform's 11 live `rfp_research` MCP tools and 4 deterministic automation templates:
+- `rfp_opportunity_monitor` (`poll_rfp_search`) — NAICS-matched SAM.gov, state, county, municipal & cooperative radar polling
+- `rfp_amendment_monitor` (`recheck_rfp_notices`) — Portal diff checks for Q&A addenda, scope changes & deadline shifts
+- `rfp_evidence_monitor` (`collect_rfp_notice_evidence`) — SOW/PWS/pricing/bonding packet ingestion with SHA-256 checksums
+- `rfp_research_dispatch` (`dispatch_rfp_research`) — Go/No-Go capture brief synthesis (always parks in `pending_approval`)
+
+## Governance Guarantee
+AI agents NEVER commit bid resources or submit proposals externally. Every Go/No-Go brief parks in `pending_approval` until a human principal clicks **Approve Bid Dispatch** or **No-Go Archive**, emitting an immutable SHA-256 `OperationReceipt`.
+
+## Key Endpoints
+- UI Workspace: `/`
+- Health Check: `GET /api/health`
+- REST API: `GET / POST / PATCH /api/rfps`
+- MCP JSON-RPC 2.0: `POST /api/mcp` (`list_rfp_opportunities`, `track_rfp_notice`, `collect_notice_evidence`, `queue_go_nogo_brief`)
+- Agent Card: `/.well-known/agent.json`
+- Full Operational Runbook: `/agent-context.md`
+
+## Pricing
+- Growth: `$199/mo`
+- GovCon & Enterprise: `$399/mo`
+- Checkout / Marketplace: https://marketplace.amoslabs.com/apps/amos-rfp-radar
+
+## Ecosystem
+- AMOS Labs: https://amoslabs.com
+- AMOS Marketplace: https://marketplace.amoslabs.com
+- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md

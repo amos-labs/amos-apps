@@ -1,0 +1,28 @@
+# Review, Quote & Missed-Call Win-Back Engine (`amos-winback-engine`)
+
+> AMOS Standalone Micro-Business ($79/mo per location) for local service businesses (roofing, dental, HVAC, medspas, home services) and marketing agencies.
+
+## What This App Does
+1. **Completed Jobs -> 5-Star Google Reviews:** Turns recently completed jobs into personalized SMS/email review requests with direct Google review URLs.
+2. **30-Day Dead Quotes -> Win-Back Sequences:** Surfaces high-ticket unsold estimates (30+ days old) and drafts targeted win-back offers to revive dormant revenue.
+3. **Missed Calls -> Instant Text-Back Log:** Tracks missed inbound inquiries, response-speed SLAs, and instant rescue SMS drafts so hot leads never dial a competitor.
+4. **Human Approval Queue & Receipt Log:** Every drafted SMS/email waits for explicit owner approval (**Approve & Send** or **Skip**) and records an immutable receipt (`rcpt_*`). Zero unapproved customer messages ever fire.
+
+## Key Endpoints
+- Web Dashboard: `/`
+- Health Check: `GET /api/health`
+- Opportunities & Approval API: `GET|POST|PATCH /api/opportunities`
+- MCP JSON-RPC 2.0 Endpoint: `POST /api/mcp`
+- Machine-Readable Agent Card: `/.well-known/agent.json`
+- Full Operational Runbook: `/agent-context.md`
+
+## MCP Tools (`/api/mcp`)
+- `list_winback_candidates` — Filter completed jobs, 30-day dead quotes, and missed calls.
+- `queue_review_request` — Stage a personalized Google review SMS/email in the Approval Queue.
+- `queue_quote_winback` — Stage a 30-day dead-quote win-back SMS/email in the Approval Queue.
+- `get_monday_scorecard` — Retrieve live Reviews Requested/Won, Dead Quotes Revived ($), Missed Calls Saved, and Pending Approvals.
+
+## Ecosystem Links
+- AMOS Labs: https://amoslabs.com
+- AMOS Marketplace: https://marketplace.amoslabs.com
+- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md

@@ -1,0 +1,33 @@
+# CEU & License Renewal Concierge (`amos-ceu-concierge`)
+
+> Standalone AMOS micro-business preventing costly state license lapses and failed continuing-education audits for Nurses (RN/NP), CPAs, Realtors, Insurance Producers, EMS, and Licensed Trades.
+
+## Pricing
+- Individual Professional: **$29/mo**
+- Firm / Clinic Compliance (up to 25 licenses): **$149/mo**
+- Billing: AMOS Managed Platform + Stripe Connect (`NEXT_PUBLIC_STRIPE_CHECKOUT_URL` or https://marketplace.amoslabs.com/apps/amos-ceu-concierge)
+
+## Key Endpoints
+- Web Dashboard: `/`
+- Health Check: `GET /api/health`
+- Licenses & Governance API: `GET / POST / PATCH /api/licenses`
+- Log Completed Certificate API: `POST /api/licenses/credits`
+- Audit-Ready Renewal Binder API: `GET /api/licenses/binder?licenseId=<id>`
+- MCP Server (JSON-RPC 2.0): `POST /api/mcp`
+
+## MCP Tools (`/api/mcp`)
+1. `list_licenses` — Filter tracked licenses by profession, status, or expiration window.
+2. `calculate_ce_gap` — Return exact missing general and mandatory ethics/specialty hours + remediation plan.
+3. `log_completed_credit` — Record a verified CE certificate and recalculate readiness + receipt hash.
+4. `generate_renewal_binder` — Produce a printable/exportable JSON or Markdown audit renewal binder.
+
+## Governance Rules
+- AI agents may autonomously audit CE gaps, log verified certificates, draft renewal reminders, and generate audit binders.
+- Outbound staff emails MUST pause in the **Human Approval Queue** (`pending_approval`) until explicitly approved by a human operator via `PATCH /api/licenses`.
+
+## Discovery & Ecosystem
+- Machine-readable Agent Card: `/.well-known/agent.json`
+- Full Agent Operational Runbook: `/agent-context.md`
+- AMOS Labs: https://amoslabs.com
+- AMOS Marketplace: https://marketplace.amoslabs.com
+- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md

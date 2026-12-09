@@ -1,0 +1,23 @@
+# Law Firm Intake & Matter Desk (`amos-law-intake`)
+
+> Standalone AMOS micro-business for solo & small law firms (2–20 attorneys) providing governed client intake triage, automated conflict-check screening, partner-approved engagement letters with Stripe Connect retainers, and weekly open-matter digests.
+
+## Pricing & Ecosystem
+- **Product Shape:** `standalone-app` (AMOS ecosystem)
+- **Pricing:** $149/mo solo · $299/mo small firm (2–20 attorneys) via Stripe Connect
+- **Checkout / Marketplace Kit:** https://marketplace.amoslabs.com/apps/law-firm-matter-kit
+- **AMOS Ecosystem:** https://amoslabs.com | https://marketplace.amoslabs.com | https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md
+
+## Primary Entrypoints
+- `/` — Interactive Firm Triage Desk, Conflict-Check Checklist Drawer, Human Partner Approval Queue, Operation Receipts Ledger, and Weekly Open-Matter Digest.
+- `/intake` — Public Branded Prospective Client Intake Portal (submits directly into live triage board + generates pre-bound Stripe Connect retainer link).
+- `/api/health` — Liveness & service metadata (`{ ok: true, service: "amos-law-intake", version: "1.0.0" }`).
+- `/api/intakes` — REST API (`GET`, `POST`, `PATCH`) for intakes, conflict checks, waivers, stage transitions, approval queueing, and partner approvals.
+- `/api/mcp` — JSON-RPC 2.0 MCP server exposing `list_intakes`, `create_intake`, `run_conflict_check`, and `queue_engagement_letter`.
+
+## Agent Discovery Files
+- `/.well-known/agent.json` — Machine-readable Agent Card & capability contract.
+- `/agent-context.md` — Full operational runbook, API/MCP schemas, governance rails, and daily AI SOP.
+
+## Non-Negotiable Governance Rule
+AI agents may triage intakes, execute conflict-of-interest screenings, and draft engagement letters or retainer follow-ups, but **MUST NEVER send external client emails or legal agreements directly**. Every outbound draft MUST be queued into `pending_approval` for explicit human partner **Approve & Send**, which records an immutable `OperationReceipt`.

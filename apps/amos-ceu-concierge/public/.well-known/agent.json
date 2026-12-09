@@ -1,0 +1,112 @@
+{
+  "schema_version": "1.0.0",
+  "name": "CEU & License Renewal Concierge",
+  "slug": "amos-ceu-concierge",
+  "description": "AI-operated continuing education (CE/CPE/CEU) gap tracker, mandatory state ethics monitor, human-approved staff renewal reminder queue, and printable audit-ready renewal binder generator for regulated professionals (Nurses, CPAs, Realtors, Insurance Producers, EMS, and Licensed Trades).",
+  "version": "1.0.0",
+  "product_shape": "standalone-app",
+  "ecosystem": "amos",
+  "target_buyers": [
+    "Registered Nurses (RN) and Nurse Practitioners (NP)",
+    "Certified Public Accountants (CPA) and Accounting Firms",
+    "Real Estate Brokers and Sales Associates",
+    "Licensed Insurance Producers and Agencies",
+    "Master Electricians, HVAC, Plumbing, and Licensed Trade Firms",
+    "EMS and Allied Health Clinics"
+  ],
+  "pricing": {
+    "currency": "USD",
+    "billing_provider": "stripe_connect",
+    "checkout_env": "NEXT_PUBLIC_STRIPE_CHECKOUT_URL",
+    "default_checkout_url": "https://marketplace.amoslabs.com/apps/amos-ceu-concierge",
+    "tiers": [
+      {
+        "id": "individual",
+        "name": "Individual Professional",
+        "price_monthly_usd": 29,
+        "summary": "$29/mo individual — unlimited CE certificate logging, multi-state gap tracking, and printable audit binders"
+      },
+      {
+        "id": "firm-clinic",
+        "name": "Firm / Clinic Compliance",
+        "price_monthly_usd": 149,
+        "included_licenses": 25,
+        "summary": "$149/mo firm/clinic (up to 25 licenses) — multi-staff matrix, automated reminder drafting with human approval queue, and MCP automation"
+      }
+    ]
+  },
+  "capabilities": [
+    "multi_state_ceu_gap_calculation",
+    "mandatory_ethics_and_specialty_topic_tracking",
+    "certificate_verification_and_credit_logging",
+    "audit_ready_renewal_binder_generation",
+    "human_in_the_loop_outbound_reminder_approval_queue",
+    "immutable_audit_receipt_logging",
+    "mcp_jsonrpc_2_0_tool_server"
+  ],
+  "mcp_endpoint": "/api/mcp",
+  "mcp_protocol": "jsonrpc-2.0",
+  "mcp_tools": [
+    {
+      "name": "list_licenses",
+      "description": "List tracked licenses with real-time CEU completion hours, mandatory specialty/ethics gaps, days until expiration, and status (compliant, at_risk, overdue).",
+      "read_only": true,
+      "requires_human_approval": false
+    },
+    {
+      "name": "calculate_ce_gap",
+      "description": "Compute remaining general and mandatory specialty/ethics CE hours, expiration urgency, late penalties, and recommended remediation courses for a license.",
+      "read_only": true,
+      "requires_human_approval": false
+    },
+    {
+      "name": "log_completed_credit",
+      "description": "Record a verified CE certificate for a license, dynamically recalculating gap hours, audit readiness, and appending an immutable audit receipt.",
+      "read_only": false,
+      "requires_human_approval": false
+    },
+    {
+      "name": "generate_renewal_binder",
+      "description": "Generate an audit-ready state board renewal binder with verified certificate ledger, mandatory topic checklist, integrity receipt hash, and JSON/Markdown output.",
+      "read_only": false,
+      "requires_human_approval": false
+    }
+  ],
+  "auth_contract": {
+    "mode": "amos_managed_tenant_or_open_demo",
+    "production_headers": [
+      "Authorization: Bearer <AMOS_TENANT_API_KEY>",
+      "X-AMOS-Operator-Id: <operator_id>"
+    ],
+    "notes": "In standalone evaluation mode all REST and MCP routes are open on the local workspace. In AMOS Managed Platform production deployments, enforce tenant bearer auth via AMOS edge proxy."
+  },
+  "governance_rails": {
+    "autonomous_safe_actions": [
+      "Daily CEU gap recalculation",
+      "Mandatory ethics/specialty topic checking",
+      "Drafting outbound renewal reminder emails into pending_approval state",
+      "Generating audit-ready renewal binders"
+    ],
+    "human_approval_required": [
+      "Sending outbound renewal reminder or escalation emails to licensed staff",
+      "Submitting renewal attestations or paying state board fees",
+      "Issuing refunds or modifying subscription billing"
+    ],
+    "receipt_logging": "Every state mutation and outbound approval decision appends a hashed receipt (rcpt_*) to the immutable audit log."
+  },
+  "entrypoints": {
+    "web_ui": "/",
+    "health": "/api/health",
+    "licenses_rest": "/api/licenses",
+    "credits_rest": "/api/licenses/credits",
+    "binder_rest": "/api/licenses/binder?licenseId=<id>",
+    "mcp": "/api/mcp",
+    "llms_txt": "/llms.txt",
+    "agent_context": "/agent-context.md"
+  },
+  "ecosystem_links": {
+    "amos_home": "https://amoslabs.com",
+    "amos_marketplace": "https://marketplace.amoslabs.com",
+    "amos_whitepaper": "https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md"
+  }
+}

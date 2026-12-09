@@ -1,0 +1,27 @@
+# AMOS CRM & Marketing Funnel (`amos-crm-funnel`)
+
+> Fast, governed standalone CRM, human-approved SES campaign studio, and first-party Stripe Connect revenue attribution for SMBs, agencies, and AMOS micro-business operators.
+
+- **Slug:** `amos-crm-funnel`
+- **Product Shape:** `standalone-app`
+- **Ecosystem:** `amos`
+- **Pricing:** Included with AMOS · $79/mo standalone commercial license
+- **Checkout / Listing:** https://marketplace.amoslabs.com/apps/amos-crm-marketing
+
+## Core Capabilities
+1. **Pipeline & Leads (`/`, `/api/leads`):** 4-stage Kanban board (`new`, `contacted`, `proposal`, `won`) with drag-free one-click stage advancement, deal value tracking, first-party source attribution (`Organic`, `X/LinkedIn`, `Referral`, `Direct`), and instant lead creation.
+2. **Campaign Studio & Human Approval Gate (`/`, `/api/campaigns`):** Draft email/nurture campaigns to live segments (`all_leads`, `quiet_30d`, `proposals_open`). Every draft enters `pending_approval` and requires explicit human click to approve & dispatch via verified SES domains (`mail.amoslabs.com`), emitting an immutable governance receipt.
+3. **Attribution & Revenue Dashboard (`/`):** Real-time first-party source attribution table tied directly to Stripe Connect conversions and MRR.
+4. **JSON-RPC 2.0 MCP Server (`/api/mcp`):** Exposes 4 native tools (`list_leads`, `upsert_lead`, `draft_campaign`, `get_funnel_metrics`) for AMOS agents and external MCP clients.
+
+## Agent & Operator Endpoints
+- Agent Card: `/.well-known/agent.json`
+- Full Agent Runbook: `/agent-context.md`
+- Health Check: `GET /api/health`
+- MCP Endpoint: `POST /api/mcp` (JSON-RPC 2.0)
+- REST APIs: `/api/leads`, `/api/campaigns`, `/api/receipts`
+
+## Ecosystem Links
+- AMOS Labs: https://amoslabs.com
+- AMOS Marketplace: https://marketplace.amoslabs.com
+- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md

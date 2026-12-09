@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "name": "Review, Quote & Missed-Call Win-Back Engine",
+  "slug": "amos-winback-engine",
+  "description": "AI-operated local-service growth engine for roofing, dental, HVAC, medspas, home services, and marketing agencies. Converts completed jobs into 5-star Google reviews, revives 30-day dead quotes, and rescues missed calls with instant text-back — all gated by an owner Human Approval Queue and immutable Receipt Log.",
+  "version": "1.0.0",
+  "product_shape": "standalone-app",
+  "ecosystem": "amos",
+  "target_buyers": [
+    "Local service businesses (roofing, dental, HVAC, medspas, home services)",
+    "Local lead-gen & marketing agencies managing multi-location clients"
+  ],
+  "pricing": {
+    "model": "subscription_per_location",
+    "amount_usd": 79,
+    "interval": "month",
+    "display": "$79/mo per location",
+    "billing_rail": "stripe_connect",
+    "checkout_url_env": "NEXT_PUBLIC_STRIPE_CHECKOUT_URL",
+    "default_checkout_url": "https://marketplace.amoslabs.com/apps/amos-winback-engine"
+  },
+  "capabilities": [
+    "monday_pipeline_scorecard",
+    "completed_job_google_review_drafting",
+    "thirty_day_dead_quote_winback_sequences",
+    "missed_call_instant_text_back_log",
+    "owner_human_approval_queue",
+    "immutable_receipt_audit_log",
+    "mcp_jsonrpc_2_0_tools"
+  ],
+  "mcp_endpoint": "/api/mcp",
+  "mcp_protocol": "jsonrpc-2.0",
+  "mcp_tools": [
+    {
+      "name": "list_winback_candidates",
+      "description": "List completed jobs, 30-day dead quotes, and missed-call leads filtered by queue type, status, location, or minimum age in days.",
+      "mutates_external_state": false
+    },
+    {
+      "name": "queue_review_request",
+      "description": "Draft a personalized 5-star Google review SMS or email for a completed job and enqueue it in the owner Human Approval Queue.",
+      "mutates_external_state": false,
+      "requires_human_approval_to_send": true
+    },
+    {
+      "name": "queue_quote_winback",
+      "description": "Draft a personalized 30-day dead-quote win-back SMS or email offer and enqueue it in the owner Human Approval Queue.",
+      "mutates_external_state": false,
+      "requires_human_approval_to_send": true
+    },
+    {
+      "name": "get_monday_scorecard",
+      "description": "Return the live Monday Pipeline Scorecard (reviews requested/won, dead quotes revived $, missed calls saved, messages awaiting approval).",
+      "mutates_external_state": false
+    }
+  ],
+  "auth_contract": {
+    "mode": "amos_managed_platform_session_or_service_token",
+    "read_endpoints": ["GET /api/health", "GET /api/opportunities", "GET /api/mcp"],
+    "write_endpoints": ["POST /api/opportunities", "PATCH /api/opportunities", "POST /api/mcp"],
+    "send_authorization": "explicit_owner_approval_required",
+    "notes": "AI agents may read pipeline candidates, read the Monday scorecard, and stage SMS/email drafts via MCP or REST. Only an authenticated human location owner or agency operator may execute approve_send."
+  },
+  "governance_rails": {
+    "human_in_the_loop_required": true,
+    "auto_send_prohibited": true,
+    "receipt_logging": "every_draft_approval_skip_and_win_event_generates_immutable_receipt",
+    "channels": ["sms", "email"],
+    "escalation_policy": "All customer-facing SMS/email messages enter pending_approval status until clicked Approve & Send or Skip in the Approval Queue."
+  },
+  "entrypoints": {
+    "web_dashboard": "/",
+    "health": "/api/health",
+    "opportunities_api": "/api/opportunities",
+    "mcp": "/api/mcp",
+    "agent_card": "/.well-known/agent.json",
+    "llms_txt": "/llms.txt",
+    "agent_context": "/agent-context.md"
+  },
+  "ecosystem_links": {
+    "amos_labs": "https://amoslabs.com",
+    "amos_marketplace": "https://marketplace.amoslabs.com",
+    "amos_whitepaper": "https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md"
+  }
+}

@@ -1,0 +1,35 @@
+# Estimate & Invoice Recovery Desk (`amos-invoice-recovery`)
+
+> Standalone AMOS micro-business that helps roofing, HVAC, plumbing, electrical, and field-service contractors recover $15k–$80k sitting in unclosed estimates and 15/30/60-day overdue invoices — with mandatory owner approval and immutable receipts on every outbound nudge.
+
+## Product Metadata
+- **Slug:** `amos-invoice-recovery`
+- **Product Shape:** `standalone-app`
+- **Ecosystem:** `amos`
+- **Pricing:** `$99/mo Starter` · `$199/mo Pro Shop` (Stripe Connect via AMOS Marketplace)
+- **Target Trades:** Roofing, HVAC, Plumbing, Electrical, General Field Services
+
+## Key Entrypoints
+- Web Dashboard: `/`
+- Health Check: `GET /api/health`
+- Receivables & Queue API: `GET | POST | PATCH /api/invoices`
+- MCP JSON-RPC 2.0 Server: `POST /api/mcp`
+- Agent Card: `/.well-known/agent.json`
+- Full Agent Runbook: `/agent-context.md`
+
+## Core Capabilities
+1. **Aging Buckets & Stale Estimates:** Segments contractor receivables into `15d` (polite check-in), `30d` (firm payment-link nudge), `60d+` (owner escalation), and `stale_estimate` (unclosed bid follow-up).
+2. **Owner Approval Queue (Human-in-the-Loop):** AI agents can draft tailored SMS/email reminders via REST or MCP (`draft_recovery_nudge`), but zero messages are sent to customers until the shop owner clicks **Approve & Dispatch** (or edits/rejects).
+3. **Immutable Receipt Log:** Every draft, edit, approval/dispatch, rejection, new invoice, and recovered payment produces a SHA-256 hashed receipt (`rcpt_...`).
+4. **Recovery ROI Calculator:** Models contractor cash recovery vs the `$99/mo` Starter plan.
+
+## MCP Tools (`POST /api/mcp`)
+- `list_overdue_invoices` — Filter receivables/estimates by bucket, status, or trade.
+- `draft_recovery_nudge` — Queue an AI-drafted SMS/email nudge for owner approval.
+- `mark_invoice_recovered` — Record payment received and update monthly recovery KPIs.
+- `get_recovery_metrics` — Retrieve live KPI totals and bucket breakdown.
+
+## AMOS Ecosystem
+- AMOS Labs: https://amoslabs.com
+- AMOS Marketplace: https://marketplace.amoslabs.com
+- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md

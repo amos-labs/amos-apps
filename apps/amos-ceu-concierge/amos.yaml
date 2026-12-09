@@ -1,0 +1,8 @@
+name: amos-ceu-concierge
+services:
+  - name: web
+    dockerfile: apps/amos-ceu-concierge/Dockerfile
+    public: true
+    port: 3000
+    health_check:
+      path: /api/health

@@ -1,0 +1,8 @@
+name: amos-winback-engine
+services:
+  - name: web
+    dockerfile: apps/amos-winback-engine/Dockerfile
+    public: true
+    port: 3000
+    health_check:
+      path: /api/health

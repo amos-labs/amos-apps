@@ -1,0 +1,8 @@
+name: amos-law-intake
+services:
+  - name: web
+    dockerfile: apps/amos-law-intake/Dockerfile
+    public: true
+    port: 3000
+    health_check:
+      path: /api/health
