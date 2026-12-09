@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0.0",
+  "name": "__APP_NAME__",
+  "slug": "__APP_SLUG__",
+  "version": "1.0.0",
+  "description": "__APP_DESCRIPTION__",
+  "product_shape": "standalone-app",
+  "ecosystem": "amos",
+  "receipt_schema": "amos.receipt.v2",
+  "mcp_endpoint": "/api/mcp",
+  "mcp_protocol": "jsonrpc-2.0",
+  "mcp_tools": [
+    {
+      "name": "list_items",
+      "description": "List org-scoped work items tracked by this AMOS app.",
+      "access": "read",
+      "governance": "read_only"
+    },
+    {
+      "name": "create_item",
+      "description": "Create a new org-scoped work item and automatically emit a canonical OperationReceipt v2.",
+      "access": "write",
+      "governance": "authenticated_receipted_write"
+    },
+    {
+      "name": "queue_external_action",
+      "description": "Queue an outbound customer action into the Human Approval Queue (syncs to AMOS Portfolio Inbox). Never dispatches externally without human approval.",
+      "access": "write",
+      "governance": "human_approval_required"
+    }
+  ],
+  "auth": {
+    "type": "jwt_jwks_or_hs256",
+    "headers": ["X-Amos-Identity", "Authorization"],
+    "jwks_url": "https://app.amoslabs.com/.well-known/jwks.json",
+    "required_entitlement": "app.access",
+    "fail_closed": true,
+    "demo_mode_opt_in": "AMOS_DEMO_MODE=1"
+  },
+  "pricing": {
+    "currency": "USD",
+    "billing_provider": "stripe_connect",
+    "summary": "__PRICE_SUMMARY__",
+    "checkout_url": "https://marketplace.amoslabs.com/apps/__APP_SLUG__",
+    "plans": []
+  },
+  "capabilities": [
+    "mcp_jsonrpc_2_0",
+    "amos_receipt_v2",
+    "postgres_force_rls",
+    "human_approval_queue"
+  ],
+  "entrypoints": {
+    "dashboard": "/",
+    "health": "/api/health",
+    "mcp": "/api/mcp",
+    "approvals": "/api/approvals",
+    "receipts": "/api/receipts",
+    "agent_card": "/.well-known/agent.json",
+    "llms_txt": "/llms.txt"
+  }
+}

@@ -13,6 +13,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Build and test @amos/app-sdk
+        run: |
+          echo "=== Verifying packages/amos-app-sdk ==="
+          (cd packages/amos-app-sdk && npm ci --no-audit --no-fund && npm run typecheck && npm run build && npm test)
       - name: Test, lint, and build every app
         run: |
           for dir in apps/*; do
