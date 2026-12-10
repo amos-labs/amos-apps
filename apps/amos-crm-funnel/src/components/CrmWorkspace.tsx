@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   ArrowRight,
@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Edit3,
   ExternalLink,
   FileCode2,
   Filter,
@@ -26,17 +27,19 @@ import {
   TrendingUp,
   UserCheck,
   Users,
+  Wand2,
   X,
   XCircle,
 } from "lucide-react";
 import type {
+  AmosSessionMode,
   Campaign,
   CampaignSegment,
   FunnelMetrics,
-  GovernanceReceipt,
   Lead,
   LeadSource,
   LeadStage,
+  OperationReceiptV2,
   SegmentInfo,
 } from "@/lib/types";
 
@@ -47,7 +50,9 @@ interface CrmWorkspaceProps {
   initialCampaigns: Campaign[];
   initialMetrics: FunnelMetrics;
   initialSegments: SegmentInfo[];
-  initialReceipts: GovernanceReceipt[];
+  initialReceipts: OperationReceiptV2[];
+  initialMode: AmosSessionMode;
+  needsSessionInit?: boolean;
   checkoutUrl: string;
 }
 
@@ -123,18 +128,36 @@ export function CrmWorkspace({
   initialMetrics,
   initialSegments,
   initialReceipts,
+  initialMode,
+  needsSessionInit = false,
   checkoutUrl,
 }: CrmWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("pipeline");
+  const [sessionMode, setSessionMode] = useState<AmosSessionMode>(initialMode);
   const [leads, setLeads] = useState<Lead[]>(initialLeads);
   const [campaigns, setCampaigns] = useState<Campaign[]>(initialCampaigns);
   const [metrics, setMetrics] = useState<FunnelMetrics>(initialMetrics);
   const [segments, setSegments] = useState<SegmentInfo[]>(initialSegments);
-  const [receipts, setReceipts] = useState<GovernanceReceipt[]>(initialReceipts);
+  const [receipts, setReceipts] =
+    useState<OperationReceiptV2[]>(initialReceipts);
 
   const [sourceFilter, setSourceFilter] = useState<LeadSource | "All">("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [showAddLead, setShowAddLead] = useState(false);
+
+  // Edit before Approve state
+  const [editingCampaignId, setEditingCampaignId] = useState<string | null>(
+    null
+  );
+  const [editDraft, setEditDraft] = useState<{
+    subject: string;
+    bodyPreview: string;
+    rationale: string;
+  }>({
+    subject: "",
+    bodyPreview: "",
+    rationale: "",
+  });
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -173,19 +196,20 @@ export function CrmWorkspace({
   async function refreshAll() {
     setIsRefreshing(true);
     try {
-      const [leadsRes, campaignsRes] = await Promise.all([
-        fetch("/api/leads", { cache: "no-store" }),
-        fetch("/api/campaigns", { cache: "no-store" }),
-      ]);
+      // Sequential first call ensures amos_sandbox_sid cookie is minted once before parallel fetches
+      const leadsRes = await fetch("/api/leads", { cache: "no-store" });
       if (leadsRes.ok) {
         const data = await leadsRes.json();
+        if (data.mode) setSessionMode(data.mode);
         setLeads(data.leads);
         setMetrics(data.metrics);
         setSegments(data.segments);
         setReceipts(data.receipts);
       }
+      const campaignsRes = await fetch("/api/campaigns", { cache: "no-store" });
       if (campaignsRes.ok) {
         const data = await campaignsRes.json();
+        if (data.mode) setSessionMode(data.mode);
         setCampaigns(data.campaigns);
         setSegments(data.segments);
         setMetrics(data.metrics);
@@ -194,6 +218,48 @@ export function CrmWorkspace({
     } finally {
       setIsRefreshing(false);
     }
+  }
+
+  useEffect(() => {
+    if (!needsSessionInit) return;
+    let active = true;
+    (async () => {
+      const leadsRes = await fetch("/api/leads", { cache: "no-store" });
+      if (!active || !leadsRes.ok) return;
+      const leadsData = await leadsRes.json();
+      if (!active) return;
+      if (leadsData.mode) setSessionMode(leadsData.mode);
+      setLeads(leadsData.leads);
+      setMetrics(leadsData.metrics);
+      setSegments(leadsData.segments);
+      setReceipts(leadsData.receipts);
+
+      const cmpRes = await fetch("/api/campaigns", { cache: "no-store" });
+      if (!active || !cmpRes.ok) return;
+      const cmpData = await cmpRes.json();
+      if (!active) return;
+      if (cmpData.mode) setSessionMode(cmpData.mode);
+      setCampaigns(cmpData.campaigns);
+      setMetrics(cmpData.metrics);
+      setSegments(cmpData.segments);
+      setReceipts(cmpData.receipts);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [needsSessionInit]);
+
+  function openEditBeforeApprove(cmp: Campaign) {
+    if (editingCampaignId === cmp.id) {
+      setEditingCampaignId(null);
+      return;
+    }
+    setEditingCampaignId(cmp.id);
+    setEditDraft({
+      subject: cmp.subject,
+      bodyPreview: cmp.bodyPreview,
+      rationale: "Refined copy prior to SES dispatch",
+    });
   }
 
   async function handleAddLead(e: React.FormEvent) {
@@ -218,6 +284,7 @@ export function CrmWorkspace({
         showToast("error", data.error || "Could not add lead.");
         return;
       }
+      if (data.mode) setSessionMode(data.mode);
 
       setLeads((prev) => {
         const exists = prev.some((l) => l.id === data.lead.id);
@@ -227,7 +294,9 @@ export function CrmWorkspace({
       });
       setMetrics(data.metrics);
       setSegments(data.segments);
-      setReceipts((prev) => [data.receipt, ...prev].slice(0, 30));
+      if (data.receipt) {
+        setReceipts((prev) => [data.receipt, ...prev].slice(0, 30));
+      }
       setLeadForm({
         name: "",
         email: "",
@@ -240,7 +309,7 @@ export function CrmWorkspace({
       setShowAddLead(false);
       showToast(
         "success",
-        `${data.created ? "Added" : "Updated"} ${data.lead.company} · Receipt ${data.receipt.id}`
+        `${data.created ? "Added" : "Updated"} ${data.lead.company} · SHA-256 Receipt ${data.receipt?.receipt_id}`
       );
     } catch {
       showToast("error", "Network error while saving lead.");
@@ -262,15 +331,18 @@ export function CrmWorkspace({
         showToast("error", data.error || "Could not advance lead stage.");
         return;
       }
+      if (data.mode) setSessionMode(data.mode);
       setLeads((prev) =>
         prev.map((l) => (l.id === data.lead.id ? data.lead : l))
       );
       setMetrics(data.metrics);
       setSegments(data.segments);
-      setReceipts((prev) => [data.receipt, ...prev].slice(0, 30));
+      if (data.receipt) {
+        setReceipts((prev) => [data.receipt, ...prev].slice(0, 30));
+      }
       showToast(
         "success",
-        `${data.lead.company} advanced to ${STAGE_META[data.lead.stage as LeadStage].label} · Receipt ${data.receipt.id}`
+        `${data.lead.company} advanced to ${STAGE_META[data.lead.stage as LeadStage].label} · Receipt ${data.receipt?.receipt_id}`
       );
     } catch {
       showToast("error", "Network error while advancing lead.");
@@ -279,24 +351,38 @@ export function CrmWorkspace({
     }
   }
 
-  async function handleDraftCampaign(e: React.FormEvent) {
-    e.preventDefault();
-    setBusyId("draft_campaign");
+  async function submitCampaignDraft(autoDraft = false) {
+    const campaignName =
+      campaignForm.name.trim() ||
+      (campaignForm.segment === "quiet_30d"
+        ? "Quiet 30d+ Pipeline Reactivation"
+        : campaignForm.segment === "proposals_open"
+          ? "Open Proposals — Executive ROI Follow-up"
+          : "AMOS Governed Funnel Update");
+
+    setBusyId(autoDraft ? "qwen_draft" : "draft_campaign");
     try {
       const res = await fetch("/api/campaigns", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(campaignForm),
+        body: JSON.stringify({
+          ...campaignForm,
+          name: campaignName,
+          autoDraft,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
         showToast("error", data.error || "Could not draft campaign.");
         return;
       }
+      if (data.mode) setSessionMode(data.mode);
       setCampaigns((prev) => [data.campaign, ...prev]);
       setMetrics(data.metrics);
       setSegments(data.segments);
-      setReceipts((prev) => [data.receipt, ...prev].slice(0, 30));
+      if (data.receipt) {
+        setReceipts((prev) => [data.receipt, ...prev].slice(0, 30));
+      }
       setCampaignForm({
         name: "",
         segment: campaignForm.segment,
@@ -315,36 +401,63 @@ export function CrmWorkspace({
     }
   }
 
+  async function handleDraftCampaign(e: React.FormEvent) {
+    e.preventDefault();
+    await submitCampaignDraft(false);
+  }
+
   async function handleReviewCampaign(
     campaign: Campaign,
-    action: "approve" | "reject"
+    action: "approve" | "reject",
+    withEdits = false
   ) {
     setBusyId(campaign.id);
     try {
-      const res = await fetch("/api/campaigns", {
+      const payloadBody: Record<string, unknown> = {
+        id: campaign.approvalId || campaign.id,
+        decision: action === "approve" ? "approved" : "denied",
+        rationale: withEdits
+          ? editDraft.rationale.trim() || "Edited copy before SES approval"
+          : action === "approve"
+            ? "Approved for SES dispatch"
+            : "Rejected from SES dispatch",
+      };
+
+      if (withEdits && action === "approve") {
+        payloadBody.editedPayload = {
+          subject: editDraft.subject.trim() || campaign.subject,
+          bodyPreview: editDraft.bodyPreview.trim() || campaign.bodyPreview,
+        };
+      }
+
+      const res = await fetch("/api/approvals", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: campaign.id,
-          action,
-          approvedBy: "human:operator@amoslabs.com",
-        }),
+        body: JSON.stringify(payloadBody),
       });
       const data = await res.json();
       if (!res.ok) {
         showToast("error", data.error || "Could not update campaign.");
         return;
       }
-      setCampaigns((prev) =>
-        prev.map((c) => (c.id === data.campaign.id ? data.campaign : c))
-      );
-      setMetrics(data.metrics);
-      setReceipts((prev) => [data.receipt, ...prev].slice(0, 30));
+      if (data.mode) setSessionMode(data.mode);
+      if (data.campaign) {
+        setCampaigns((prev) =>
+          prev.map((c) => (c.id === data.campaign.id ? data.campaign : c))
+        );
+      }
+      if (data.metrics) setMetrics(data.metrics);
+      if (data.receipt) {
+        setReceipts((prev) => [data.receipt, ...prev].slice(0, 30));
+      }
+      if (editingCampaignId === campaign.id) {
+        setEditingCampaignId(null);
+      }
       showToast(
         "success",
         action === "approve"
-          ? `Approved & dispatched '${data.campaign.name}' · SES Receipt ${data.receipt.id}`
-          : `Rejected '${data.campaign.name}' · Blocked receipt ${data.receipt.id}`
+          ? `Approved${data.wasEdited ? " (with human edits)" : ""} & dispatched '${campaign.name}' · Receipt ${data.receipt?.receipt_id}`
+          : `Rejected '${campaign.name}' · Receipt ${data.receipt?.receipt_id}`
       );
     } catch {
       showToast("error", "Network error while reviewing campaign.");
@@ -429,13 +542,24 @@ export function CrmWorkspace({
               <Sparkles className="h-5 w-5 text-white" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base sm:text-lg font-semibold tracking-tight text-slate-50">
                   AMOS CRM &amp; Marketing Funnel
                 </h1>
                 <span className="hidden sm:inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300">
                   Standalone App
                 </span>
+                {sessionMode === "sandbox" ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Live Sandbox · Isolated Session
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                    Authenticated · Org RLS
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400">
                 Governed CRM · Human-Approved SES Studio · First-Party Stripe Attribution
@@ -503,7 +627,7 @@ export function CrmWorkspace({
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                AMOS Collections: <strong className="text-slate-200 font-medium">Synced</strong>
+                Receipts: <strong className="text-slate-200 font-medium">amos.receipt.v2 (SHA-256)</strong>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -520,7 +644,7 @@ export function CrmWorkspace({
             </div>
             <span className="inline-flex items-center gap-1 text-amber-300/90">
               <ShieldCheck className="h-3.5 w-3.5" />
-              Governance Rail: Outbound campaigns require human approval
+              Governance Rail: Edit-before-Approve &amp; human sign-off required
             </span>
           </div>
         </div>
@@ -631,7 +755,7 @@ export function CrmWorkspace({
             </div>
             <div className="mt-1 text-xs text-slate-300/80">
               {metrics.pendingApprovals > 0
-                ? "Click to review & approve SES sends →"
+                ? "Click to Edit before Approve & send →"
                 : `${metrics.sentCampaigns} governed campaigns sent`}
             </div>
           </button>
@@ -722,7 +846,7 @@ export function CrmWorkspace({
                       Add New Lead to AMOS Pipeline
                     </h2>
                     <p className="text-xs text-slate-400">
-                      Persists via <code>POST /api/leads</code> and logs an immutable CRM audit receipt.
+                      Persists via <code>POST /api/leads</code> and emits a canonical SHA-256 OperationReceipt v2.
                     </p>
                   </div>
                 </div>
@@ -907,7 +1031,7 @@ export function CrmWorkspace({
               </div>
             </div>
 
-            {/* 4-Stage Kanban Board (Drag-Free One-Click Stage Advance) */}
+            {/* 4-Stage Kanban Board */}
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
               {STAGES.map((stage) => {
                 const stageLeads = filteredLeads.filter(
@@ -1053,7 +1177,7 @@ export function CrmWorkspace({
                       Draft SES Nurture Campaign
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Compose targeted outbound sequences backed by verified SES sending domains.
+                      Compose targeted outbound sequences via AMOS Qwen4 or custom copy.
                     </p>
                   </div>
                 </div>
@@ -1068,8 +1192,8 @@ export function CrmWorkspace({
                     Every campaign enters{" "}
                     <code className="text-amber-100 bg-amber-500/20 px-1 rounded">
                       pending_approval
-                    </code>
-                    . Neither AI agents nor API callers can dispatch unapproved email blasts.
+                    </code>{" "}
+                    with inline <strong>Edit before Approve</strong> preference learning.
                   </div>
                 </div>
 
@@ -1164,9 +1288,20 @@ export function CrmWorkspace({
                   />
                 </label>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div className="flex items-center gap-2 text-xs text-slate-400">
-                    <span>Author:</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busyId === "qwen_draft"}
+                    onClick={() => submitCampaignDraft(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 px-3 py-2 text-xs font-semibold text-violet-200 transition-colors disabled:opacity-50"
+                  >
+                    <Wand2 className="h-3.5 w-3.5 text-violet-300" />
+                    {busyId === "qwen_draft"
+                      ? "Drafting..."
+                      : "AI Draft with AMOS Qwen"}
+                  </button>
+
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() =>
@@ -1178,30 +1313,30 @@ export function CrmWorkspace({
                               : "ai_agent",
                         }))
                       }
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-indigo-500"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:border-indigo-500"
                     >
                       {campaignForm.createdBy === "ai_agent" ? (
                         <>
-                          <Bot className="h-3 w-3 text-indigo-400" /> AI Agent Draft
+                          <Bot className="h-3 w-3 text-indigo-400" /> AI Agent
                         </>
                       ) : (
                         <>
-                          <UserCheck className="h-3 w-3 text-emerald-400" /> Human Operator
+                          <UserCheck className="h-3 w-3 text-emerald-400" /> Human
                         </>
                       )}
                     </button>
-                  </div>
 
-                  <button
-                    type="submit"
-                    disabled={busyId === "draft_campaign"}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white shadow-sm disabled:opacity-50"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    {busyId === "draft_campaign"
-                      ? "Parking..."
-                      : `Park for Approval (${selectedSegmentInfo?.recipientCount ?? 0})`}
-                  </button>
+                    <button
+                      type="submit"
+                      disabled={busyId === "draft_campaign"}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white shadow-sm disabled:opacity-50"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      {busyId === "draft_campaign"
+                        ? "Parking..."
+                        : `Park (${selectedSegmentInfo?.recipientCount ?? 0})`}
+                    </button>
+                  </div>
                 </div>
               </form>
             </div>
@@ -1237,6 +1372,8 @@ export function CrmWorkspace({
                   ) : (
                     pendingCampaigns.map((cmp) => {
                       const isBusy = busyId === cmp.id;
+                      const isEditing = editingCampaignId === cmp.id;
+
                       return (
                         <article
                           key={cmp.id}
@@ -1263,31 +1400,119 @@ export function CrmWorkspace({
                                   )}
                                 </span>
                               </div>
-                              <p className="text-xs text-indigo-300 mt-1">
-                                Subject: <span className="text-slate-200">{cmp.subject}</span>
-                              </p>
+                              {!isEditing && (
+                                <p className="text-xs text-indigo-300 mt-1">
+                                  Subject:{" "}
+                                  <span className="text-slate-200">
+                                    {cmp.subject}
+                                  </span>
+                                </p>
+                              )}
                             </div>
                             <span className="text-xs font-semibold text-slate-300 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 tabular-nums">
-                              {cmp.recipientCount} recipients · <code>{cmp.segment}</code>
+                              {cmp.recipientCount} recipients ·{" "}
+                              <code>{cmp.segment}</code>
                             </span>
                           </div>
 
-                          <p className="text-xs text-slate-400 bg-slate-900/70 border border-slate-800/80 rounded-lg p-3 leading-relaxed">
-                            {cmp.bodyPreview}
-                          </p>
+                          {isEditing ? (
+                            <div className="rounded-lg border border-indigo-500/40 bg-slate-900/90 p-3.5 space-y-3">
+                              <div className="flex items-center justify-between text-xs text-indigo-300 font-medium">
+                                <span>
+                                  Edit before Approve — captures (initial_draft, final_output) learning episode
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCampaignId(null)}
+                                  className="text-slate-400 hover:text-white"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                              <label className="block space-y-1">
+                                <span className="text-[11px] font-medium text-slate-300">
+                                  Edited Subject Line
+                                </span>
+                                <input
+                                  type="text"
+                                  value={editDraft.subject}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({
+                                      ...d,
+                                      subject: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                />
+                              </label>
+                              <label className="block space-y-1">
+                                <span className="text-[11px] font-medium text-slate-300">
+                                  Edited Email Body
+                                </span>
+                                <textarea
+                                  rows={3}
+                                  value={editDraft.bodyPreview}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({
+                                      ...d,
+                                      bodyPreview: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                />
+                              </label>
+                              <label className="block space-y-1">
+                                <span className="text-[11px] font-medium text-slate-300">
+                                  Reviewer Rationale
+                                </span>
+                                <input
+                                  type="text"
+                                  value={editDraft.rationale}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({
+                                      ...d,
+                                      rationale: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                />
+                              </label>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-slate-400 bg-slate-900/70 border border-slate-800/80 rounded-lg p-3 leading-relaxed">
+                              {cmp.bodyPreview}
+                            </p>
+                          )}
 
                           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                             <span className="text-[11px] text-slate-500">
-                              SES Domain: <code className="text-slate-300">{cmp.senderDomain}</code> · Drafted{" "}
-                              {formatShortTime(cmp.createdAt)}
+                              SES Domain:{" "}
+                              <code className="text-slate-300">
+                                {cmp.senderDomain}
+                              </code>{" "}
+                              · Drafted {formatShortTime(cmp.createdAt)}
                             </span>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => openEditBeforeApprove(cmp)}
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                                  isEditing
+                                    ? "border-indigo-400 bg-indigo-500/20 text-indigo-100"
+                                    : "border-slate-700 bg-slate-900 hover:border-indigo-500/50 text-slate-200"
+                                }`}
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                Edit before Approve
+                              </button>
+
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() =>
-                                  handleReviewCampaign(cmp, "reject")
+                                  handleReviewCampaign(cmp, "reject", false)
                                 }
                                 className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-300 transition-colors disabled:opacity-50"
                               >
@@ -1298,14 +1523,16 @@ export function CrmWorkspace({
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() =>
-                                  handleReviewCampaign(cmp, "approve")
+                                  handleReviewCampaign(cmp, "approve", isEditing)
                                 }
                                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors disabled:opacity-50"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 {isBusy
                                   ? "Dispatching..."
-                                  : "Approve & Send (Log Receipt)"}
+                                  : isEditing
+                                    ? "Save Edits & Approve"
+                                    : "Approve & Send"}
                               </button>
                             </div>
                           </div>
@@ -1333,7 +1560,7 @@ export function CrmWorkspace({
                       className="p-4 flex flex-wrap items-center justify-between gap-3"
                     >
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-medium text-white">
                             {cmp.name}
                           </span>
@@ -1346,9 +1573,15 @@ export function CrmWorkspace({
                               rejected
                             </span>
                           )}
+                          {cmp.wasEdited && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+                              edited before approve
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-slate-400">
-                          {cmp.subject} · <code>{cmp.segment}</code> ({cmp.recipientCount} leads)
+                          {cmp.subject} · <code>{cmp.segment}</code> (
+                          {cmp.recipientCount} leads)
                         </p>
                       </div>
 
@@ -1359,7 +1592,7 @@ export function CrmWorkspace({
                           </div>
                         )}
                         <div>
-                          By {cmp.approvedBy || "human:operator"} ·{" "}
+                          By {cmp.approvedBy || "operator"} ·{" "}
                           {cmp.approvedAt ? formatShortTime(cmp.approvedAt) : ""}
                         </div>
                       </div>
@@ -1562,13 +1795,13 @@ export function CrmWorkspace({
           </section>
         )}
 
-        {/* LIVE AMOS GOVERNANCE & RECEIPT LOG */}
+        {/* LIVE AMOS GOVERNANCE & OPERATIONRECEIPTV2 LOG */}
         <section className="rounded-xl border border-slate-800 bg-slate-900/75 overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <ReceiptText className="h-4 w-4 text-indigo-400" />
               <h2 className="text-sm font-semibold text-white">
-                AMOS Governance &amp; Receipt Log
+                Canonical OperationReceipt v2 Ledger (SHA-256)
               </h2>
               <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 tabular-nums">
                 {receipts.length} receipts
@@ -1591,38 +1824,40 @@ export function CrmWorkspace({
           <div className="divide-y divide-slate-800/70 max-h-72 overflow-y-auto">
             {receipts.map((rcpt) => (
               <div
-                key={rcpt.id}
+                key={rcpt.receipt_id}
                 className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-slate-800/25"
               >
                 <div className="flex items-start gap-3 min-w-0 flex-1">
                   <span
                     className={`mt-0.5 inline-flex h-2 w-2 rounded-full shrink-0 ${
-                      rcpt.status === "approved"
+                      rcpt.derived_verdict === "verified"
                         ? "bg-emerald-400"
-                        : rcpt.status === "blocked"
-                        ? "bg-rose-400"
-                        : "bg-indigo-400"
+                        : "bg-rose-400"
                     }`}
                   />
                   <div className="min-w-0 space-y-0.5">
                     <p className="text-slate-200 leading-snug">
-                      {rcpt.summary}
+                      {rcpt.intent?.summary || rcpt.result_summary}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                       <span className="font-mono text-indigo-300/90">
-                        {rcpt.id}
+                        {rcpt.receipt_id}
+                      </span>
+                      <span>·</span>
+                      <span className="font-mono text-emerald-300/90">
+                        sha256:{rcpt.receipt_hash.slice(0, 14)}…
                       </span>
                       <span>·</span>
                       <span>Actor: {rcpt.actor}</span>
                       <span>·</span>
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                        {rcpt.policy}
+                        {rcpt.operation}
                       </span>
                     </div>
                   </div>
                 </div>
                 <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
-                  {formatShortTime(rcpt.timestamp)}
+                  {formatShortTime(rcpt.created_at)}
                 </span>
               </div>
             ))}

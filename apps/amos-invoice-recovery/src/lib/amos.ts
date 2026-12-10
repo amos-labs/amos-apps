@@ -2,11 +2,14 @@ import {
   buildAgentCard,
   buildLlmsTxt,
   createAmosDb,
+  jsonWithSession,
   requireEntitlement,
+  resolveAmosSession,
   verifyAmosRequest,
   type AgentCardConfig,
   type AmosDb,
   type AmosIdentity,
+  type ResolvedAmosSession,
 } from "@amos/app-sdk";
 
 export const APP_SLUG = "amos-invoice-recovery";
@@ -15,6 +18,8 @@ export const APP_VERSION = "1.0.0";
 export const PRODUCT_SHAPE = "standalone-app";
 export const ECOSYSTEM = "amos";
 export const DEMO_ORG_ID = "org_demo_sandbox";
+export const DEFAULT_STRIPE_CHECKOUT_URL =
+  "https://buy.stripe.com/4gM7sL86g8FR9Oj1jX5os01";
 
 export const APP_CONFIG: AgentCardConfig = {
   name: APP_NAME,
@@ -31,7 +36,7 @@ export const APP_CONFIG: AgentCardConfig = {
     currency: "USD",
     billing_provider: "stripe_connect",
     summary: "$99/mo Starter · $199/mo Pro Shop (Stripe Connect via AMOS Marketplace)",
-    checkout_url: "https://marketplace.amoslabs.com/apps/amos-invoice-recovery",
+    checkout_url: DEFAULT_STRIPE_CHECKOUT_URL,
     plans: [
       {
         id: "starter",
@@ -102,7 +107,7 @@ export const APP_CONFIG: AgentCardConfig = {
   ],
   governanceRails: {
     auth_policy:
-      "All write REST endpoints and MCP write tools require a verified AMOS JWT (JWKS or HS256 via X-Amos-Identity or Authorization: Bearer) with active 'app.access' entitlement. Unauthenticated writes fail closed with HTTP 401/403 unless explicit preview opt-in AMOS_DEMO_MODE=1 is configured.",
+      "Authenticated requests (X-Amos-Identity or Authorization: Bearer JWT with active 'app.access' entitlement) scope all reads and writes strictly to that contractor shop's org_id via PostgreSQL FORCE RLS. Unauthenticated browser visitors receive an isolated per-session HttpOnly sandbox cookie (amos_sandbox_sid, bounded 250-session LRU, 2h TTL). MCP write tools (/api/mcp) strictly require valid JWT/Bearer auth unless explicit X-Amos-Sandbox header or AMOS_DEMO_MODE=1 is passed.",
     approval_policy:
       "Zero autonomous customer SMS/email dispatch. Every 15d/30d reminder, stale estimate follow-up, and 60d+ payment escalation enters amos_approval_queue (status: pending) and syncs to AMOS Portfolio Inbox until explicitly approved by the shop owner.",
     audit_policy:
@@ -200,6 +205,17 @@ export async function resolveReadRequest(
     readOnlyPreview: !demoWriteEnabled,
   };
 }
+
+export async function resolveSessionRequest(
+  request: Request
+): Promise<ResolvedAmosSession> {
+  return resolveAmosSession(request, {
+    requiredEntitlement: "app.access",
+    sandboxActor: "Shop Owner (Sandbox)",
+  });
+}
+
+export { jsonWithSession };
 
 export function getAgentCard(): Record<string, unknown> {
   return buildAgentCard(APP_CONFIG);

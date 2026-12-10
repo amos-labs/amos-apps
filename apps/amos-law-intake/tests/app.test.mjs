@@ -27,6 +27,11 @@ import {
   getLlmsTxt,
   setDbForTesting,
 } from "../src/lib/amos.ts";
+import {
+  DEFAULT_STRIPE_CHECKOUT_URL,
+  buildMatterRetainerUrl,
+  getStripeCheckoutUrl,
+} from "../src/lib/config.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -171,47 +176,109 @@ describe("Auth fail-closed, entitlements, multi-tenant RLS isolation & durable p
   beforeEach(setupFreshDb);
   afterEach(cleanupTempDir);
 
-  it("allows unauthenticated read-only demo preview on GET /api/intakes while failing closed (401/403) on writes", async () => {
-    // Public read-only preview returns seeded demo org
-    const previewRes = await intakesGet(
+  it("separates law firm SaaS Stripe checkout link from prospective client trust retainer URL", () => {
+    delete process.env.NEXT_PUBLIC_STRIPE_CHECKOUT_URL;
+    delete process.env.NEXT_PUBLIC_FIRM_RETAINER_CHECKOUT_URL;
+    assert.equal(
+      getStripeCheckoutUrl(),
+      "https://buy.stripe.com/28EaEXfyI7BN0dJ1jX5os00"
+    );
+    assert.equal(getStripeCheckoutUrl(), DEFAULT_STRIPE_CHECKOUT_URL);
+
+    const retainerUrl = buildMatterRetainerUrl("MAT-2026-0199", 750000);
+    assert.equal(retainerUrl, "/intake?retainer=1&matter=MAT-2026-0199&retainer_usd=7500");
+    assert.ok(
+      !retainerUrl.includes(DEFAULT_STRIPE_CHECKOUT_URL),
+      "Client retainer link must never point prospective clients to the firm's AMOS SaaS subscription checkout"
+    );
+  });
+
+  it("isolates unauthenticated visitors per amos_sandbox_sid cookie (no 401, no cross-visitor RAM leak) while failing closed on forged tokens & missing entitlements", async () => {
+    // Visitor A (unauthenticated) -> gets amos_sandbox_sid cookie + mode: "sandbox"
+    const visitorAGet = await intakesGet(
       new Request("http://localhost:3000/api/intakes")
     );
-    assert.equal(previewRes.status, 200);
-    const preview = await previewRes.json();
-    assert.equal(preview.ok, true);
-    assert.equal(preview.demo, true);
-    assert.equal(preview.readOnlyPreview, true);
-    assert.ok(preview.intakes.length >= 6);
+    assert.equal(visitorAGet.status, 200);
+    const cookieAHeader = visitorAGet.headers.get("set-cookie") ?? "";
+    assert.match(cookieAHeader, /amos_sandbox_sid=/);
+    assert.match(cookieAHeader, /HttpOnly/);
+    assert.match(cookieAHeader, /SameSite=Lax/);
+    assert.match(cookieAHeader, /Secure/);
+    const cookieAPair = cookieAHeader.split(";")[0];
 
-    // Unauthenticated POST /api/intakes -> 401
-    const unauthPost = await intakesPost(
-      makeJsonRequest("http://localhost:3000/api/intakes", "POST", {
-        clientName: "Blocked Client",
-        clientEmail: "blocked@example.com",
-        practiceArea: "Commercial Litigation",
-        summary: "Should fail closed without AMOS JWT.",
+    const previewA = await visitorAGet.json();
+    assert.equal(previewA.ok, true);
+    assert.equal(previewA.mode, "sandbox");
+    assert.equal(previewA.demo, true);
+    const initialCount = previewA.intakes.length;
+    assert.ok(initialCount >= 6);
+
+    // Visitor A submits anonymous public intake (source: "public_portal") -> succeeds with 201!
+    const visitorAPost = await intakesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/intakes",
+        "POST",
+        {
+          clientName: "Visitor A Sandbox Client",
+          clientEmail: "visitorA@example.com",
+          practiceArea: "Commercial Litigation",
+          summary: "Isolated sandbox public intake submission.",
+          source: "public_portal",
+        },
+        { Cookie: cookieAPair }
+      )
+    );
+    assert.equal(visitorAPost.status, 201);
+    const postAData = await visitorAPost.json();
+    assert.equal(postAData.mode, "sandbox");
+    assert.equal(postAData.intake.source, "public_portal");
+    assert.equal(postAData.snapshot.intakes.length, initialCount + 1);
+
+    // Visitor B (unauthenticated, no cookie) -> gets a fresh isolated sandbox session WITHOUT Visitor A's intake!
+    const visitorBGet = await intakesGet(
+      new Request("http://localhost:3000/api/intakes")
+    );
+    assert.equal(visitorBGet.status, 200);
+    const previewB = await visitorBGet.json();
+    assert.equal(previewB.mode, "sandbox");
+    assert.equal(previewB.intakes.length, initialCount);
+    assert.ok(
+      !previewB.intakes.some((i) => i.clientEmail === "visitorA@example.com"),
+      "Visitor A sandbox mutation must never leak to Visitor B"
+    );
+
+    // Unauthenticated /api/approvals and /api/receipts also work cleanly in isolated sandbox mode
+    const sandboxApprovals = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals", {
+        headers: { Cookie: cookieAPair },
       })
     );
-    assert.equal(unauthPost.status, 401);
+    assert.equal(sandboxApprovals.status, 200);
+    assert.equal((await sandboxApprovals.json()).mode, "sandbox");
 
-    // Unauthenticated PATCH /api/intakes -> 401
-    const unauthPatch = await intakesPatch(
-      makeJsonRequest("http://localhost:3000/api/intakes", "PATCH", {
-        action: "run_conflict_check",
-        intakeId: "int-101",
+    const sandboxReceipts = await receiptsGet(
+      new Request("http://localhost:3000/api/receipts", {
+        headers: { Cookie: cookieAPair },
       })
     );
-    assert.equal(unauthPatch.status, 401);
+    assert.equal(sandboxReceipts.status, 200);
+    assert.equal((await sandboxReceipts.json()).mode, "sandbox");
 
-    // Unauthenticated /api/approvals and /api/receipts -> 401
-    assert.equal(
-      (await approvalsGet(new Request("http://localhost:3000/api/approvals"))).status,
-      401
+    // Forged / malformed JWT MUST fail closed with 401 (never fall back to sandbox!)
+    const forgedPost = await intakesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/intakes",
+        "POST",
+        {
+          clientName: "Forged Token Client",
+          clientEmail: "forged@example.com",
+          practiceArea: "Commercial Litigation",
+          summary: "Must fail closed.",
+        },
+        { Authorization: "Bearer forged.jwt.token" }
+      )
     );
-    assert.equal(
-      (await receiptsGet(new Request("http://localhost:3000/api/receipts"))).status,
-      401
-    );
+    assert.equal(forgedPost.status, 401);
 
     // Valid token WITHOUT app.access entitlement -> 403
     const noEntitlementToken = makeToken({ entitlements: ["billing.only"] });
@@ -356,7 +423,9 @@ describe("Auth fail-closed, entitlements, multi-tenant RLS isolation & durable p
       true
     );
 
-    // 7. Resolve engagement approval via canonical PATCH /api/approvals -> advances intake stage to engagement_sent!
+    // 7. Resolve engagement approval via canonical PATCH /api/approvals WITH partner edit ("Edit before Approve") -> preserves initial_payload, sets was_edited: true, and advances intake stage to engagement_sent!
+    const originalBody = queueData.approval.draftBody;
+    const redlinedBody = `${originalBody}\n\nPartner Addendum: Milestones billed monthly against trust retainer.`;
     const approveRes = await approvalsPatch(
       makeJsonRequest(
         "http://localhost:3000/api/approvals",
@@ -365,14 +434,20 @@ describe("Auth fail-closed, entitlements, multi-tenant RLS isolation & durable p
           id: queueData.approval.id,
           decision: "approved",
           partnerName: "David Sterling, Esq.",
-          rationale: "Conflict waived and retainer verified.",
+          rationale: "Conflict waived, added milestone billing addendum.",
+          editedDraftBody: redlinedBody,
         },
         { Authorization: `Bearer ${firmAToken}` }
       )
     );
     assert.equal(approveRes.status, 200);
     const approveData = await approveRes.json();
+    assert.equal(approveData.mode, "authenticated");
     assert.equal(approveData.approval.status, "approved");
+    assert.equal(approveData.wasEdited, true);
+    assert.equal(approveData.approval.was_edited, true);
+    assert.equal(approveData.approval.initial_payload.draftBody, originalBody);
+    assert.equal(approveData.approval.payload.draftBody, redlinedBody);
     assert.equal(approveData.intake.stage, "engagement_sent");
     assert.equal(verifyOperationReceiptV2(approveData.receipt).valid, true);
     assert.equal(approveData.feedbackSignal.signal_type, "human_approval_decision");

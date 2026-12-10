@@ -1,3 +1,11 @@
+import type {
+  AmosSessionMode,
+  ApprovalRequestRecord,
+  OperationReceiptV2,
+} from "@amos/app-sdk";
+
+export type { AmosSessionMode, ApprovalRequestRecord, OperationReceiptV2 };
+
 export type Profession =
   | "Nursing"
   | "CPA"
@@ -80,7 +88,10 @@ export type ApprovalType =
   | "escalation_notice"
   | "binder_submission_packet";
 
-export type ApprovalStatus = "pending_approval" | "approved_sent" | "rejected";
+export type ApprovalItemStatus =
+  | "pending_approval"
+  | "approved_sent"
+  | "rejected";
 
 export interface ApprovalItem {
   id: string;
@@ -90,22 +101,19 @@ export interface ApprovalItem {
   recipientEmail: string;
   subject: string;
   bodyPreview: string;
+  initialSubject?: string;
+  initialBodyPreview?: string;
+  wasEdited?: boolean;
+  draftSource?: "amos-qwen4" | "deterministic-fallback";
+  citedProcedures?: string[];
   riskLevel: "low" | "medium" | "high";
-  status: ApprovalStatus;
+  status: ApprovalItemStatus;
   createdAt: string;
   decidedAt?: string;
   decidedBy?: string;
   rationale: string;
-}
-
-export interface ReceiptLogEntry {
-  id: string;
-  timestamp: string;
-  actor: string;
-  action: string;
-  target: string;
-  receiptHash: string;
-  details: string;
+  decisionRationale?: string;
+  receiptId?: string;
 }
 
 export interface ComplianceSummary {
@@ -125,6 +133,8 @@ export interface RenewalBinder {
   binderId: string;
   generatedAt: string;
   integrityHash: string;
+  receiptId: string;
+  receipt: OperationReceiptV2;
   auditReady: boolean;
   attestationStatus: "AUDIT_READY" | "ACTION_REQUIRED";
   license: LicenseWithMetrics;

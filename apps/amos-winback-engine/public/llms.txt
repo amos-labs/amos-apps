@@ -1,28 +1,29 @@
 # Review, Quote & Missed-Call Win-Back Engine (`amos-winback-engine`)
 
-> AMOS Standalone Micro-Business ($79/mo per location) for local service businesses (roofing, dental, HVAC, medspas, home services) and marketing agencies.
+> AI-operated local-service growth engine for roofing, dental, HVAC, medspas, home services, and multi-location agencies. Converts completed jobs into 5-star Google reviews, revives 30-day dead quotes, and rescues missed calls with instant text-back — gated by an owner Edit-before-Approve queue synced to AMOS Portfolio Inbox and canonical OperationReceipt v2 records inside PostgreSQL FORCE RLS storage.
 
-## What This App Does
-1. **Completed Jobs -> 5-Star Google Reviews:** Turns recently completed jobs into personalized SMS/email review requests with direct Google review URLs.
-2. **30-Day Dead Quotes -> Win-Back Sequences:** Surfaces high-ticket unsold estimates (30+ days old) and drafts targeted win-back offers to revive dormant revenue.
-3. **Missed Calls -> Instant Text-Back Log:** Tracks missed inbound inquiries, response-speed SLAs, and instant rescue SMS drafts so hot leads never dial a competitor.
-4. **Human Approval Queue & Receipt Log:** Every drafted SMS/email waits for explicit owner approval (**Approve & Send** or **Skip**) and records an immutable receipt (`rcpt_*`). Zero unapproved customer messages ever fire.
+## Pricing & Ecosystem
+- **Version:** 1.0.0
+- **Product Shape:** `standalone-app` (AMOS ecosystem)
+- **Pricing:** $79/mo per location (Stripe Connect via AMOS Marketplace)
+- **Checkout / Marketplace:** https://buy.stripe.com/3cIbJ1dqA7BNf8D1jX5os04
+- **AMOS Ecosystem:** https://amoslabs.com | https://marketplace.amoslabs.com
 
-## Key Endpoints
-- Web Dashboard: `/`
-- Health Check: `GET /api/health`
-- Opportunities & Approval API: `GET|POST|PATCH /api/opportunities`
-- MCP JSON-RPC 2.0 Endpoint: `POST /api/mcp`
-- Machine-Readable Agent Card: `/.well-known/agent.json`
-- Full Operational Runbook: `/agent-context.md`
+## Authentication, Governance & Receipts
+- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
+- **Required Entitlement:** `app.access` (fail-closed HTTP 401/403; explicit preview opt-in via `AMOS_DEMO_MODE=1`)
+- **Receipt Schema:** `amos.receipt.v2` (canonical OperationReceipt v2 with deterministic SHA-256 `receipt_hash`)
+- **Approvals:** High-impact external actions enter the Human Approval Queue and sync to AMOS Portfolio Inbox.
 
-## MCP Tools (`/api/mcp`)
-- `list_winback_candidates` — Filter completed jobs, 30-day dead quotes, and missed calls.
-- `queue_review_request` — Stage a personalized Google review SMS/email in the Approval Queue.
-- `queue_quote_winback` — Stage a 30-day dead-quote win-back SMS/email in the Approval Queue.
-- `get_monday_scorecard` — Retrieve live Reviews Requested/Won, Dead Quotes Revived ($), Missed Calls Saved, and Pending Approvals.
+## Entrypoints
+- `/` — Web workspace & operational dashboard
+- `/api/health` — Live health & truthful storage mode probe (`postgres` | `file-dev`)
+- `/api/mcp` — Authenticated JSON-RPC 2.0 MCP server
+- `/.well-known/agent.json` — Machine-readable Agent Card
+- `/llms.txt` — This orientation document
 
-## Ecosystem Links
-- AMOS Labs: https://amoslabs.com
-- AMOS Marketplace: https://marketplace.amoslabs.com
-- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md
+## MCP Tools
+- `list_winback_candidates` (read): List completed jobs, 30-day dead quotes, and missed-call leads eligible for review requests, win-back offers, or instant text-back.
+- `queue_review_request` (write): Draft a personalized 5-star Google review SMS or email for a completed job and enqueue it in the owner Human Approval Queue. Never auto-sends without owner approval.
+- `queue_quote_winback` (write): Draft a personalized 30-day dead-quote win-back SMS or email offer and enqueue it in the owner Human Approval Queue. Never auto-sends without owner approval.
+- `get_monday_scorecard` (read): Fetch the live Monday Pipeline Scorecard: reviews requested/won, dead quotes revived ($), missed calls saved, average text-back response speed, and messages awaiting owner approval.

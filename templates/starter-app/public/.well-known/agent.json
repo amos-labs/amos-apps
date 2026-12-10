@@ -32,7 +32,7 @@
   "auth": {
     "type": "jwt_jwks_or_hs256",
     "headers": ["X-Amos-Identity", "Authorization"],
-    "jwks_url": "https://app.amoslabs.com/.well-known/jwks.json",
+    "jwks_url": "https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json",
     "required_entitlement": "app.access",
     "fail_closed": true,
     "demo_mode_opt_in": "AMOS_DEMO_MODE=1"

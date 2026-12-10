@@ -77,7 +77,7 @@ Supports `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `t
 ## 4. Billing & Stripe Connect Flow
 
 - Plan: **$79/mo per location** (agencies managing 5–25 local service locations subscribe per active location).
-- Checkout CTA in the web UI routes to `NEXT_PUBLIC_STRIPE_CHECKOUT_URL` (defaulting to `https://marketplace.amoslabs.com/apps/amos-winback-engine`).
+- Checkout CTA in the web UI routes to `NEXT_PUBLIC_STRIPE_CHECKOUT_URL` (defaulting to `https://buy.stripe.com/3cIbJ1dqA7BNf8D1jX5os04`).
 - Revenue flows through AMOS Marketplace + Stripe Connect for automated per-location metering and agency payout splits.
 
 ---

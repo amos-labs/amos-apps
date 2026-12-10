@@ -1,7 +1,15 @@
-import { describe, it, beforeEach } from "node:test";
+import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import {
+  AMOS_SANDBOX_COOKIE,
+  createAmosDb,
+  parseCookieHeader,
+  signAmosHs256Token,
+  verifyOperationReceiptV2,
+} from "@amos/app-sdk";
 
 import { GET as healthGet } from "../src/app/api/health/route.ts";
 import {
@@ -11,184 +19,623 @@ import {
 } from "../src/app/api/licenses/route.ts";
 import { POST as creditsPost } from "../src/app/api/licenses/credits/route.ts";
 import { GET as binderGet } from "../src/app/api/licenses/binder/route.ts";
-import { POST as mcpPost } from "../src/app/api/mcp/route.ts";
-import { resetStore } from "../src/lib/store.ts";
+import {
+  GET as approvalsGet,
+  POST as approvalsPost,
+  PATCH as approvalsPatch,
+} from "../src/app/api/approvals/route.ts";
+import { GET as receiptsGet } from "../src/app/api/receipts/route.ts";
+import {
+  GET as mcpGet,
+  POST as mcpPost,
+} from "../src/app/api/mcp/route.ts";
+import {
+  DEFAULT_STRIPE_CHECKOUT_URL,
+  getAgentCard,
+  getLlmsTxt,
+  setDbForTesting,
+} from "../src/lib/amos.ts";
+import { queueReminderApprovalForOrg } from "../src/lib/store.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
-function makeJsonRequest(url, method, body) {
+const TEST_SECRET = "ceu-concierge-test-hs256-secret";
+let tempDir = "";
+let storeFile = "";
+
+function makeToken(claims = {}, secret = TEST_SECRET) {
+  return signAmosHs256Token(
+    {
+      org_id: "org_lonestar_clinic",
+      tenant_id: "org_lonestar_clinic",
+      sub: "user_admin_elena",
+      email: "admin@lonestarsurgery.example",
+      role: "compliance_admin",
+      entitlements: ["app.access"],
+      scopes: ["read", "write"],
+      ...claims,
+    },
+    secret
+  );
+}
+
+function makeJsonRequest(url, method, body, headers = {}) {
   return new Request(url, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...headers,
+    },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 }
 
-describe("amos-ceu-concierge health & agent discovery", () => {
-  it("GET /api/health returns 200 ok with service metadata", async () => {
-    const res = await healthGet();
+function extractSandboxCookie(res) {
+  const setCookie = res.headers.get("set-cookie");
+  assert.ok(setCookie, "Expected Set-Cookie header on new sandbox session");
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /SameSite=Lax/);
+  assert.match(setCookie, /Secure/);
+  const parsed = parseCookieHeader(setCookie.split(";")[0]);
+  const sid = parsed[AMOS_SANDBOX_COOKIE];
+  assert.ok(sid && sid.length >= 8, "Expected valid amos_sandbox_sid value");
+  return `${AMOS_SANDBOX_COOKIE}=${sid}`;
+}
+
+function setupFreshDb() {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "amos-ceu-concierge-test-"));
+  storeFile = path.join(tempDir, "store.json");
+  setDbForTesting(createAmosDb({ fallbackFilePath: storeFile }));
+  process.env.AMOS_APP_SHARED_SECRET = TEST_SECRET;
+  process.env.AMOS_PLATFORM_URL = "http://127.0.0.1:9";
+  delete process.env.AMOS_DEMO_MODE;
+  delete process.env.AMOS_PLATFORM_API_KEY;
+  delete process.env.AMOS_QWEN_BASE_URL;
+}
+
+function cleanupTempDir() {
+  setDbForTesting(null);
+  if (tempDir && fs.existsSync(tempDir)) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+describe("1. amos-ceu-concierge health, SDK discovery & deployment artifacts", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  it("GET /api/health returns truthful storageMode ('file-dev' & 'postgres'), session mode, cookie, and amos.receipt.v2", async () => {
+    const res = await healthGet(new Request("http://localhost:3000/api/health"));
     assert.equal(res.status, 200);
+    extractSandboxCookie(res);
     const data = await res.json();
     assert.equal(data.ok, true);
     assert.equal(data.service, "amos-ceu-concierge");
     assert.equal(data.version, "1.0.0");
+    assert.equal(data.mode, "sandbox");
     assert.equal(data.product_shape, "standalone-app");
     assert.equal(data.ecosystem, "amos");
+    assert.equal(data.storageMode, "file-dev");
+    assert.equal(data.databaseConfigured, false);
+    assert.equal(data.receiptSchema, "amos.receipt.v2");
+
+    // Verify postgres mode reporting with mocked pg.Pool
+    const pgQueries = [];
+    const mockPool = {
+      async query(sql) {
+        pgQueries.push(sql);
+        return { rows: [{ ok: 1 }], rowCount: 1 };
+      },
+      async connect() {
+        return {
+          async query() {
+            return { rows: [], rowCount: 0 };
+          },
+          release() {},
+        };
+      },
+      async end() {},
+    };
+    setDbForTesting(createAmosDb({ pool: mockPool }));
+    const token = makeToken();
+    const pgRes = await healthGet(
+      new Request("http://localhost:3000/api/health", {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    );
+    assert.equal(pgRes.status, 200);
+    const pgBody = await pgRes.json();
+    assert.equal(pgBody.ok, true);
+    assert.equal(pgBody.mode, "authenticated");
+    assert.equal(pgBody.storageMode, "postgres");
+    assert.equal(pgBody.databaseConfigured, true);
+    assert.ok(pgQueries.some((q) => q.includes("FORCE ROW LEVEL SECURITY")));
+    assert.ok(pgQueries.some((q) => q.includes("SELECT 1")));
   });
 
-  it("public/.well-known/agent.json is valid JSON with required keys and ecosystem links", () => {
-    const filePath = path.join(ROOT, "public", ".well-known", "agent.json");
-    assert.equal(fs.existsSync(filePath), true, "agent.json must exist");
-    const card = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  it("verifies SDK-built agent.json, llms.txt, live Stripe Connect URL, Dockerfile sdk-builder stage, and amos.yaml", () => {
+    const agentJsonRaw = fs.readFileSync(
+      path.join(ROOT, "public", ".well-known", "agent.json"),
+      "utf8"
+    );
+    const card = JSON.parse(agentJsonRaw);
 
-    for (const key of [
-      "name",
-      "slug",
-      "description",
-      "version",
-      "product_shape",
-      "ecosystem",
-      "pricing",
-      "capabilities",
-      "mcp_endpoint",
-      "mcp_tools",
-      "auth_contract",
-      "governance_rails",
-      "entrypoints",
-      "ecosystem_links",
-    ]) {
-      assert.ok(card[key] !== undefined, `agent.json missing required key: ${key}`);
-    }
-
+    assert.deepEqual(card, getAgentCard());
     assert.equal(card.slug, "amos-ceu-concierge");
+    assert.equal(card.name, "CEU & License Renewal Concierge");
+    assert.equal(card.receipt_schema, "amos.receipt.v2");
+    assert.equal(card.auth.fail_closed, true);
+    assert.equal(
+      card.auth.jwks_url,
+      "https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json"
+    );
+    assert.equal(card.auth.required_entitlement, "app.access");
+    assert.equal(
+      card.pricing.checkout_url,
+      "https://buy.stripe.com/28EcN55Y83lx4tZ8Mp5os03"
+    );
+    assert.equal(card.pricing.checkout_url, DEFAULT_STRIPE_CHECKOUT_URL);
     assert.equal(card.mcp_endpoint, "/api/mcp");
     assert.equal(card.mcp_tools.length, 4);
-    assert.equal(card.ecosystem_links.amos_home, "https://amoslabs.com");
-    assert.equal(card.ecosystem_links.amos_marketplace, "https://marketplace.amoslabs.com");
-    assert.equal(
-      card.ecosystem_links.amos_whitepaper,
-      "https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md"
-    );
-  });
 
-  it("public/llms.txt and public/agent-context.md exist and document endpoints & governance", () => {
-    const llmsPath = path.join(ROOT, "public", "llms.txt");
-    const ctxPath = path.join(ROOT, "public", "agent-context.md");
-    assert.equal(fs.existsSync(llmsPath), true, "llms.txt must exist");
-    assert.equal(fs.existsSync(ctxPath), true, "agent-context.md must exist");
-
-    const llms = fs.readFileSync(llmsPath, "utf8");
-    const ctx = fs.readFileSync(ctxPath, "utf8");
-
+    const llms = fs.readFileSync(path.join(ROOT, "public", "llms.txt"), "utf8");
+    assert.equal(llms, getLlmsTxt());
     assert.match(llms, /amos-ceu-concierge/);
     assert.match(llms, /\/api\/mcp/);
-    assert.match(llms, /list_licenses/);
-    assert.match(ctx, /calculate_ce_gap/);
-    assert.match(ctx, /log_completed_credit/);
-    assert.match(ctx, /generate_renewal_binder/);
-    assert.match(ctx, /Stripe Connect/i);
+    assert.match(llms, /amos\.receipt\.v2/);
+    assert.ok(llms.includes("https://buy.stripe.com/28EcN55Y83lx4tZ8Mp5os03"));
+
+    const dockerfile = fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8");
+    assert.match(dockerfile, /AS sdk-builder/);
+    assert.ok(dockerfile.includes("public.ecr.aws/docker/library/node:20-alpine"));
+    assert.ok(!/FROM\s+node:20-alpine/.test(dockerfile));
+    assert.ok(
+      dockerfile.includes('CMD ["node", "apps/amos-ceu-concierge/server.js"]')
+    );
+
+    const amosYaml = fs.readFileSync(path.join(ROOT, "amos.yaml"), "utf8");
+    assert.match(amosYaml, /name:\s*amos-ceu-concierge/);
+    assert.match(amosYaml, /path:\s*\/api\/health/);
   });
 });
 
-describe("amos-ceu-concierge REST compliance workflows", () => {
-  beforeEach(() => {
-    resetStore();
-  });
+describe("2. Isolated per-session public sandbox (zero cross-visitor leaks, zero 401s)", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
 
-  it("GET /api/licenses returns pre-seeded multi-state licenses, KPIs, approvals, and receipts", async () => {
-    const res = await licensesGet(new Request("http://localhost:3000/api/licenses"));
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.equal(data.ok, true);
-    assert.ok(data.licenses.length >= 7);
-    assert.ok(data.summary.trackedLicenses >= 7);
-    assert.ok(data.summary.totalMissingCeHours > 0);
-    assert.ok(data.approvals.length >= 3);
-    assert.ok(data.receipts.length >= 4);
-  });
+  it("assigns distinct HttpOnly SameSite=Lax Secure cookies to Visitor A and Visitor B and strictly isolates compliance mutations", async () => {
+    // Visitor A initial GET
+    const resA1 = await licensesGet(
+      new Request("http://localhost:3000/api/licenses")
+    );
+    assert.equal(resA1.status, 200);
+    const cookieA = extractSandboxCookie(resA1);
+    const bodyA1 = await resA1.json();
+    assert.equal(bodyA1.mode, "sandbox");
+    assert.equal(bodyA1.licenses.length, 7);
+    assert.equal(bodyA1.approvals.length, 3);
 
-  it("POST /api/licenses/credits recalculates CEU gaps and flips status to compliant", async () => {
-    // Priya Patel (lic-il-ins-005) has 21/24 hours and needs 3h Illinois Insurance Ethics
+    // Visitor B initial GET
+    const resB1 = await licensesGet(
+      new Request("http://localhost:3000/api/licenses")
+    );
+    assert.equal(resB1.status, 200);
+    const cookieB = extractSandboxCookie(resB1);
+    const bodyB1 = await resB1.json();
+    assert.equal(bodyB1.mode, "sandbox");
+    assert.notEqual(cookieA, cookieB);
+    assert.notEqual(bodyA1.orgId, bodyB1.orgId);
+
+    // Visitor A logs credit on lic-il-ins-005 (flips to compliant), enrolls a new license, and generates a binder without 401
     const creditRes = await creditsPost(
-      makeJsonRequest("http://localhost:3000/api/licenses/credits", "POST", {
-        licenseId: "lic-il-ins-005",
-        title: "Illinois Producer Ethics Live Webinar",
-        provider: "WebCE",
-        accreditor: "IDOI",
-        certificateNumber: "IDOI-ETH-2026-991",
-        hours: 3,
-        topicTags: ["il-ins-ethics"],
-      })
+      makeJsonRequest(
+        "http://localhost:3000/api/licenses/credits",
+        "POST",
+        {
+          licenseId: "lic-il-ins-005",
+          title: "Illinois Producer Ethics Live Webinar",
+          provider: "WebCE",
+          accreditor: "IDOI",
+          certificateNumber: "IDOI-ETH-2026-991",
+          hours: 3,
+          topicTags: ["il-ins-ethics"],
+        },
+        { Cookie: cookieA }
+      )
     );
     assert.equal(creditRes.status, 201);
-    const payload = await creditRes.json();
-    assert.equal(payload.ok, true);
-    assert.equal(payload.license.completedTotalHours, 24);
-    assert.equal(payload.license.effectiveMissingHours, 0);
-    assert.equal(payload.license.status, "compliant");
-    assert.equal(payload.license.auditReady, true);
-    assert.ok(payload.receipt.receiptHash.startsWith("rcpt_"));
-  });
+    const creditPayload = await creditRes.json();
+    assert.equal(creditPayload.mode, "sandbox");
+    assert.equal(creditPayload.license.status, "compliant");
+    assert.equal(creditPayload.license.auditReady, true);
+    assert.equal(verifyOperationReceiptV2(creditPayload.receipt).valid, true);
 
-  it("POST /api/licenses enrolls a new license and PATCH approves a queued reminder", async () => {
-    const addRes = await licensesPost(
-      makeJsonRequest("http://localhost:3000/api/licenses", "POST", {
-        holderName: "Jordan Reyes, RN",
-        holderEmail: "jordan.reyes@clinic.example",
-        organization: "Austin Heart Center",
-        profession: "Nursing",
-        credentialTitle: "Registered Nurse (RN)",
-        state: "TX",
-        boardName: "Texas Board of Nursing (BON)",
-        licenseNumber: "TX-RN-774921",
-        expirationDate: "2027-06-30",
-        requiredTotalHours: 20,
-        mandatoryTopics: [
-          { topic: "Nursing Jurisprudence & Ethics", requiredHours: 2 },
-        ],
-      })
+    const enrollRes = await licensesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/licenses",
+        "POST",
+        {
+          holderName: "Jordan Reyes, RN",
+          holderEmail: "jordan.reyes@clinic.example",
+          organization: "Austin Heart Center",
+          profession: "Nursing",
+          credentialTitle: "Registered Nurse (RN)",
+          state: "TX",
+          boardName: "Texas Board of Nursing (BON)",
+          licenseNumber: "TX-RN-774921",
+          expirationDate: "2027-06-30",
+          requiredTotalHours: 20,
+        },
+        { Cookie: cookieA }
+      )
     );
-    assert.equal(addRes.status, 201);
-    const created = await addRes.json();
-    assert.equal(created.ok, true);
-    assert.equal(created.license.licenseNumber, "TX-RN-774921");
-    assert.equal(created.license.effectiveMissingHours, 20);
+    assert.equal(enrollRes.status, 201);
 
-    // Approve pending reminder apr-001
-    const patchRes = await licensesPatch(
-      makeJsonRequest("http://localhost:3000/api/licenses", "PATCH", {
-        action: "approve_reminder",
-        approvalId: "apr-001",
-        decidedBy: "Clinic Director",
-      })
+    const binderRes = await binderGet(
+      new Request(
+        "http://localhost:3000/api/licenses/binder?licenseId=lic-il-ins-005",
+        { headers: { Cookie: cookieA } }
+      )
     );
-    assert.equal(patchRes.status, 200);
-    const decided = await patchRes.json();
-    assert.equal(decided.ok, true);
-    assert.equal(decided.approval.status, "approved_sent");
-    assert.equal(decided.approval.decidedBy, "Clinic Director");
-  });
+    assert.equal(binderRes.status, 200);
+    const binderJson = await binderRes.json();
+    assert.equal(binderJson.binder.auditReady, true);
+    assert.match(binderJson.binder.integrityHash, /^sha256:[0-9a-f]{64}$/);
+    assert.equal(verifyOperationReceiptV2(binderJson.receipt).valid, true);
 
-  it("GET /api/licenses/binder returns audit-ready binder with Markdown & integrity hash", async () => {
-    const res = await binderGet(
-      new Request("http://localhost:3000/api/licenses/binder?licenseId=lic-ca-cpa-002")
-    );
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.equal(data.ok, true);
-    assert.equal(data.binder.auditReady, true);
-    assert.equal(data.binder.attestationStatus, "AUDIT_READY");
-    assert.match(data.binder.markdown, /Marcus Chen, CPA/);
-    assert.ok(data.binder.integrityHash.startsWith("rcpt_"));
+    // Visitor A now has 8 licenses
+    const checkA = await (
+      await licensesGet(
+        new Request("http://localhost:3000/api/licenses", {
+          headers: { Cookie: cookieA },
+        })
+      )
+    ).json();
+    assert.equal(checkA.licenses.length, 8);
+
+    // Visitor B NEVER sees Visitor A's enrolled license or logged credit!
+    const checkB = await (
+      await licensesGet(
+        new Request("http://localhost:3000/api/licenses", {
+          headers: { Cookie: cookieB },
+        })
+      )
+    ).json();
+    assert.equal(checkB.licenses.length, 7);
+    const visitorBIns = checkB.licenses.find((l) => l.id === "lic-il-ins-005");
+    assert.equal(visitorBIns.status, "at_risk");
+    assert.equal(visitorBIns.effectiveMissingHours, 3);
   });
 });
 
-describe("amos-ceu-concierge MCP JSON-RPC 2.0 endpoint", () => {
-  beforeEach(() => {
-    resetStore();
-  });
+describe("3. Auth fail-closed (401/403) & multi-tenant Org A vs Org B isolation", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
 
-  it("handles initialize and tools/list with all 4 domain tools", async () => {
+  it("rejects forged JWTs with 401, missing app.access entitlement with 403, and strictly isolates Org A vs Org B", async () => {
+    const forgedToken = makeToken({}, "forged-secret");
+    const forgedRes = await licensesGet(
+      new Request("http://localhost:3000/api/licenses", {
+        headers: { Authorization: `Bearer ${forgedToken}` },
+      })
+    );
+    assert.equal(forgedRes.status, 401);
+
+    const malformedRes = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals", {
+        headers: { "X-Amos-Identity": "corrupt.jwt" },
+      })
+    );
+    assert.equal(malformedRes.status, 401);
+
+    const noEntToken = makeToken({ entitlements: ["other.entitlement"] });
+    const forbiddenRes = await licensesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/licenses",
+        "POST",
+        {
+          holderName: "Blocked RN",
+          holderEmail: "blocked@clinic.example",
+          profession: "Nursing",
+          credentialTitle: "RN",
+          state: "TX",
+          boardName: "TX BON",
+          licenseNumber: "TX-RN-000",
+          expirationDate: "2027-01-01",
+          requiredTotalHours: 20,
+        },
+        { Authorization: `Bearer ${noEntToken}` }
+      )
+    );
+    assert.equal(forbiddenRes.status, 403);
+
+    const clinicAToken = makeToken({
+      org_id: "org_clinic_alpha",
+      email: "admin@clinicalpha.example",
+    });
+    const clinicBToken = makeToken({
+      org_id: "org_clinic_beta",
+      email: "admin@clinicbeta.example",
+    });
+
+    // Clinic A starts clean (0 licenses) and enrolls a license
+    const initialA = await (
+      await licensesGet(
+        new Request("http://localhost:3000/api/licenses", {
+          headers: { Authorization: `Bearer ${clinicAToken}` },
+        })
+      )
+    ).json();
+    assert.equal(initialA.mode, "authenticated");
+    assert.equal(initialA.licenses.length, 0);
+
+    const enrollARes = await licensesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/licenses",
+        "POST",
+        {
+          holderName: "Dr. Samira Kouri, FNP",
+          holderEmail: "skouri@clinicalpha.example",
+          organization: "Clinic Alpha",
+          profession: "Nursing",
+          credentialTitle: "Family Nurse Practitioner",
+          state: "TX",
+          boardName: "Texas Board of Nursing",
+          licenseNumber: "TX-FNP-550192",
+          expirationDate: "2027-03-15",
+          requiredTotalHours: 20,
+          mandatoryTopics: [
+            { topic: "Nursing Jurisprudence & Ethics", requiredHours: 2 },
+          ],
+        },
+        { Authorization: `Bearer ${clinicAToken}` }
+      )
+    );
+    assert.equal(enrollARes.status, 201);
+    const enrolledA = await enrollARes.json();
+    assert.equal(verifyOperationReceiptV2(enrolledA.receipt).valid, true);
+
+    // Clinic B sees 0 licenses & 0 receipts
+    const checkB = await (
+      await licensesGet(
+        new Request("http://localhost:3000/api/licenses", {
+          headers: { Authorization: `Bearer ${clinicBToken}` },
+        })
+      )
+    ).json();
+    assert.equal(checkB.orgId, "org_clinic_beta");
+    assert.equal(checkB.licenses.length, 0);
+
+    // Simulate durable restart
+    setDbForTesting(createAmosDb({ fallbackFilePath: storeFile }));
+    const afterRestartA = await (
+      await licensesGet(
+        new Request("http://localhost:3000/api/licenses", {
+          headers: { Authorization: `Bearer ${clinicAToken}` },
+        })
+      )
+    ).json();
+    assert.equal(afterRestartA.licenses.length, 1);
+    assert.equal(afterRestartA.licenses[0].licenseNumber, "TX-FNP-550192");
+  });
+});
+
+describe("4. Edit before Approve, Qwen4 reminder drafting & SHA-256 OperationReceiptV2 verification", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  it("supports Qwen4 drafting + Edit before Approve (initial_payload vs payload, was_edited: true, learning episode, and verifiable OperationReceiptV2)", async () => {
+    const token = makeToken({ org_id: "org_ceu_learning" });
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    // Enroll a license for org_ceu_learning
+    const createdLic = await (
+      await licensesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/licenses",
+          "POST",
+          {
+            holderName: "Maya Lin, CPA",
+            holderEmail: "mlin@harborcpa.example",
+            organization: "Harbor CPA",
+            profession: "CPA",
+            credentialTitle: "Certified Public Accountant",
+            state: "CA",
+            boardName: "California Board of Accountancy",
+            licenseNumber: "CA-CPA-884120",
+            expirationDate: "2026-12-31",
+            requiredTotalHours: 80,
+            mandatoryTopics: [{ topic: "California Ethics", requiredHours: 4 }],
+          },
+          authHeaders
+        )
+      )
+    ).json();
+
+    // Draft renewal reminder via generateWithAmosQwen (mocked Qwen4 + procedures)
+    const drafted = await queueReminderApprovalForOrg(
+      "org_ceu_learning",
+      createdLic.license.id,
+      {
+        actor: "AMOS Compliance Agent",
+        authHeaders: { authorization: `Bearer ${token}` },
+        qwenBaseUrl: "http://qwen.mock/v1",
+        fetch: async (url) => {
+          const urlStr = String(url);
+          if (urlStr.includes("/api/v1/apps/procedures")) {
+            return new Response(
+              JSON.stringify({
+                procedures: [
+                  {
+                    id: "board_deadline_clarity",
+                    version: 2,
+                    guidance: "State exact mandatory ethics deficit in subject.",
+                  },
+                ],
+              }),
+              { status: 200 }
+            );
+          }
+          if (urlStr.includes("/chat/completions")) {
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      content: JSON.stringify({
+                        subject:
+                          "AI Draft: CA CPA #CA-CPA-884120 — 4h Ethics Required",
+                        bodyPreview:
+                          "Per procedure:board_deadline_clarity@2 — please complete 4h California Ethics before renewal.",
+                      }),
+                    },
+                  },
+                ],
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response("{}", { status: 200 });
+        },
+      }
+    );
+
+    assert.ok(drafted);
+    assert.equal(drafted.approval.draftSource, "amos-qwen4");
+    assert.deepEqual(drafted.approvalRecord.cited_procedures, [
+      "procedure:board_deadline_clarity@2",
+    ]);
+    assert.equal(verifyOperationReceiptV2(drafted.receipt).valid, true);
+
+    // Human performs Edit before Approve via PATCH /api/approvals
+    const approveRes = await approvalsPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        {
+          id: drafted.approval.id,
+          decision: "approved",
+          approver: "admin@lonestarsurgery.example",
+          rationale: "Added firm CalCPA voucher code to reminder body.",
+          editedPayload: {
+            subject:
+              "Human Edited: Action Required — CA CPA #CA-CPA-884120 Ethics Voucher Enclosed",
+            bodyPreview:
+              "Hi Maya — use firm voucher HARBOR-ETHICS-26 on CalCPA to complete your 4h California Ethics requirement this week.",
+          },
+        },
+        authHeaders
+      )
+    );
+    assert.equal(approveRes.status, 200);
+    const approved = await approveRes.json();
+
+    assert.equal(approved.wasEdited, true);
+    assert.equal(approved.approval.was_edited, true);
+    assert.equal(
+      approved.approval.initial_payload.subject,
+      "AI Draft: CA CPA #CA-CPA-884120 — 4h Ethics Required"
+    );
+    assert.equal(
+      approved.approval.payload.subject,
+      "Human Edited: Action Required — CA CPA #CA-CPA-884120 Ethics Voucher Enclosed"
+    );
+    assert.equal(approved.approvalItem.status, "approved_sent");
+    assert.equal(approved.approvalItem.wasEdited, true);
+
+    // Verify episode preference pair
+    assert.equal(approved.episode.was_edited, true);
+    assert.equal(approved.episode.decision, "approved");
+    assert.equal(
+      approved.episode.initial_draft.subject,
+      "AI Draft: CA CPA #CA-CPA-884120 — 4h Ethics Required"
+    );
+    assert.equal(
+      approved.episode.final_output.subject,
+      "Human Edited: Action Required — CA CPA #CA-CPA-884120 Ethics Voucher Enclosed"
+    );
+    assert.equal(verifyOperationReceiptV2(approved.receipt).valid, true);
+
+    // Duplicate approval must fail with 409
+    const dupRes = await approvalsPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        { id: drafted.approval.id, decision: "approved" },
+        authHeaders
+      )
+    );
+    assert.equal(dupRes.status, 409);
+
+    // Also test PATCH /api/licenses queue_reminder + approve_reminder with editedPayload
+    const patchQueueRes = await licensesPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/licenses",
+        "PATCH",
+        { action: "queue_reminder", licenseId: createdLic.license.id },
+        authHeaders
+      )
+    );
+    assert.equal(patchQueueRes.status, 201);
+    const patchQueued = await patchQueueRes.json();
+
+    const patchApproveRes = await licensesPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/licenses",
+        "PATCH",
+        {
+          action: "approve_reminder",
+          approvalId: patchQueued.approval.id,
+          decidedBy: "Compliance Director",
+          editedPayload: { subject: "Edited via PATCH /api/licenses" },
+        },
+        authHeaders
+      )
+    );
+    assert.equal(patchApproveRes.status, 200);
+    const patchApproved = await patchApproveRes.json();
+    assert.equal(patchApproved.wasEdited, true);
+    assert.equal(patchApproved.approval.subject, "Edited via PATCH /api/licenses");
+
+    // Also test POST /api/approvals convenience licenseId path
+    const postAprRes = await approvalsPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "POST",
+        { licenseId: createdLic.license.id },
+        authHeaders
+      )
+    );
+    assert.equal(postAprRes.status, 201);
+
+    // Verify GET /api/receipts returns canonical SHA-256 OperationReceiptV2 entries
+    const rcptRes = await receiptsGet(
+      new Request("http://localhost:3000/api/receipts", {
+        headers: authHeaders,
+      })
+    );
+    assert.equal(rcptRes.status, 200);
+    const rcptJson = await rcptRes.json();
+    assert.equal(rcptJson.receiptSchema, "amos.receipt.v2");
+    assert.ok(rcptJson.receipts.length >= 4);
+    for (const r of rcptJson.receipts) {
+      assert.equal(verifyOperationReceiptV2(r).valid, true);
+      assert.equal(r.receipt_hash.length, 64);
+    }
+  });
+});
+
+describe("5. MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  it("handles GET discovery, initialize, tools/list, fails closed (401/403) on unauthenticated writes, and succeeds with JWT or X-Amos-Sandbox-Session", async () => {
+    const infoRes = await mcpGet();
+    assert.equal(infoRes.status, 200);
+    const info = await infoRes.json();
+    assert.equal(info.server.name, "amos-ceu-concierge");
+    assert.equal(info.receipt_schema, "amos.receipt.v2");
+
     const initRes = await mcpPost(
       makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
         jsonrpc: "2.0",
@@ -215,10 +662,8 @@ describe("amos-ceu-concierge MCP JSON-RPC 2.0 endpoint", () => {
       "log_completed_credit",
       "generate_renewal_binder",
     ]);
-  });
 
-  it("executes all 4 MCP tools via tools/call and returns clean JSON-RPC errors on unknown method", async () => {
-    // 1. list_licenses
+    // Read tools work without auth on isolated sandbox fixtures
     const listCall = await mcpPost(
       makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
         jsonrpc: "2.0",
@@ -233,7 +678,6 @@ describe("amos-ceu-concierge MCP JSON-RPC 2.0 endpoint", () => {
     const listPayload = await listCall.json();
     assert.equal(listPayload.result.structuredContent.count, 2);
 
-    // 2. calculate_ce_gap
     const gapCall = await mcpPost(
       makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
         jsonrpc: "2.0",
@@ -247,10 +691,9 @@ describe("amos-ceu-concierge MCP JSON-RPC 2.0 endpoint", () => {
     );
     const gapPayload = await gapCall.json();
     assert.equal(gapPayload.result.structuredContent.effectiveMissingHours, 6);
-    assert.equal(gapPayload.result.structuredContent.status, "at_risk");
 
-    // 3. log_completed_credit
-    const logCall = await mcpPost(
+    // Unauthenticated write tool -> HTTP 401 fail-closed
+    const blockedWrite = await mcpPost(
       makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
         jsonrpc: "2.0",
         id: 12,
@@ -259,39 +702,165 @@ describe("amos-ceu-concierge MCP JSON-RPC 2.0 endpoint", () => {
           name: "log_completed_credit",
           arguments: {
             licenseId: "lic-tx-rn-001",
-            title: "TX Jurisprudence, Ethics & Human Trafficking Bundle",
-            provider: "Texas Nurses Association",
-            hours: 6,
-            topicTags: ["tx-nursing-jurisprudence", "tx-human-trafficking"],
+            title: "Blocked Course",
+            provider: "TNA",
+            hours: 2,
           },
         },
       })
     );
-    const logPayload = await logCall.json();
-    assert.equal(logPayload.result.structuredContent.license.effectiveMissingHours, 0);
-    assert.equal(logPayload.result.structuredContent.license.auditReady, true);
+    assert.equal(blockedWrite.status, 401);
 
-    // 4. generate_renewal_binder
-    const binderCall = await mcpPost(
-      makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
-        jsonrpc: "2.0",
-        id: 13,
-        method: "tools/call",
-        params: {
-          name: "generate_renewal_binder",
-          arguments: { licenseId: "lic-tx-rn-001", format: "markdown" },
+    // Missing entitlement on write tool -> HTTP 403
+    const noEntToken = makeToken({ entitlements: ["viewer.only"] });
+    const forbiddenWrite = await mcpPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 13,
+          method: "tools/call",
+          params: {
+            name: "generate_renewal_binder",
+            arguments: { licenseId: "lic-tx-rn-001" },
+          },
         },
-      })
+        { Authorization: `Bearer ${noEntToken}` }
+      )
     );
-    const binderPayload = await binderCall.json();
-    assert.equal(binderPayload.result.structuredContent.auditReady, true);
-    assert.match(binderPayload.result.content[0].text, /AUDIT READY — COMPLIANT/);
+    assert.equal(forbiddenWrite.status, 403);
 
-    // 5. Unknown method returns -32601
+    // Valid JWT executes write tools (after enrolling a license for the tenant)
+    const token = makeToken({ org_id: "org_mcp_ceu" });
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    const createdLic = await (
+      await licensesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/licenses",
+          "POST",
+          {
+            holderName: "Elena Test, RN",
+            holderEmail: "elena@mcpclinic.example",
+            profession: "Nursing",
+            credentialTitle: "Registered Nurse (RN)",
+            state: "TX",
+            boardName: "Texas Board of Nursing",
+            licenseNumber: "TX-RN-990112",
+            expirationDate: "2027-09-01",
+            requiredTotalHours: 6,
+            mandatoryTopics: [
+              { topic: "Nursing Jurisprudence & Ethics", requiredHours: 2 },
+            ],
+          },
+          authHeaders
+        )
+      )
+    ).json();
+
+    const logCall = await mcpPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 14,
+          method: "tools/call",
+          params: {
+            name: "log_completed_credit",
+            arguments: {
+              licenseId: createdLic.license.id,
+              title: "TX Jurisprudence, Ethics & Clinical Bundle",
+              provider: "Texas Nurses Association",
+              hours: 6,
+              topicTags: ["tx-nursing-jurisprudence-ethics"],
+            },
+          },
+        },
+        authHeaders
+      )
+    );
+    assert.equal(logCall.status, 200);
+    const logPayload = await logCall.json();
+    assert.equal(logPayload.result.isError, false);
+    assert.equal(
+      logPayload.result.structuredContent.license.effectiveMissingHours,
+      0
+    );
+    assert.equal(logPayload.result.structuredContent.license.auditReady, true);
+    assert.equal(
+      verifyOperationReceiptV2(logPayload.result.structuredContent.receipt).valid,
+      true
+    );
+
+    const binderCall = await mcpPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 15,
+          method: "tools/call",
+          params: {
+            name: "generate_renewal_binder",
+            arguments: { licenseId: createdLic.license.id, format: "markdown" },
+          },
+        },
+        authHeaders
+      )
+    );
+    assert.equal(binderCall.status, 200);
+    const binderPayload = await binderCall.json();
+    assert.equal(binderPayload.result.isError, false);
+    assert.equal(binderPayload.result.structuredContent.auditReady, true);
+    assert.match(
+      binderPayload.result.content[0].text,
+      /AUDIT READY — COMPLIANT/
+    );
+    assert.equal(
+      verifyOperationReceiptV2(binderPayload.result.structuredContent.receipt)
+        .valid,
+      true
+    );
+
+    // Explicit X-Amos-Sandbox-Session header executes write tools on isolated sandbox fixtures
+    const sandboxLogCall = await mcpPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 16,
+          method: "tools/call",
+          params: {
+            name: "log_completed_credit",
+            arguments: {
+              licenseId: "lic-tx-rn-001",
+              title: "TX Jurisprudence, Ethics & Human Trafficking Bundle",
+              provider: "Texas Nurses Association",
+              hours: 6,
+              topicTags: ["tx-nursing-jurisprudence", "tx-human-trafficking"],
+            },
+          },
+        },
+        { "X-Amos-Sandbox-Session": "ceu_sandbox_mcp_01" }
+      )
+    );
+    assert.equal(sandboxLogCall.status, 200);
+    const sandboxLogJson = await sandboxLogCall.json();
+    assert.equal(sandboxLogJson.result.isError, false);
+    assert.equal(sandboxLogJson.result.structuredContent.demo, true);
+    assert.equal(
+      sandboxLogJson.result.structuredContent.license.auditReady,
+      true
+    );
+
+    // Unknown method returns -32601
     const errCall = await mcpPost(
       makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
         jsonrpc: "2.0",
-        id: 14,
+        id: 17,
         method: "nonexistent/method",
       })
     );

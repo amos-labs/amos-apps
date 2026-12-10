@@ -6,34 +6,41 @@ import {
 } from "@amos/app-sdk";
 import {
   APP_CONFIG,
-  authenticateWriteRequest,
   ensureAppSchema,
   getDb,
+  jsonWithSession,
+  resolveSessionRequest,
 } from "../../../lib/amos.ts";
 import {
   approveAndDispatchNudge,
+  getStoreSnapshot,
   rejectRecoveryNudge,
 } from "../../../lib/recovery-store.ts";
 
 export async function GET(request: Request) {
   try {
     await ensureAppSchema();
-    const { identity, demo } = await authenticateWriteRequest(request);
+    const session = await resolveSessionRequest(request);
     const db = getDb();
+
+    await getStoreSnapshot(session.orgId);
 
     const url = new URL(request.url);
     const statusParam = url.searchParams.get("status") as ApprovalStatus | null;
-    const approvals = await listApprovalRequests(db, identity.orgId, {
+    const approvals = await listApprovalRequests(db, session.orgId, {
       status: statusParam ?? undefined,
     });
 
-    return Response.json({
-      ok: true,
-      orgId: identity.orgId,
-      storageMode: db.storageMode,
-      ...(demo ? { demo: true } : {}),
-      approvals,
-    });
+    return jsonWithSession(
+      {
+        ok: true,
+        orgId: session.orgId,
+        storageMode: db.storageMode,
+        ...(session.demo ? { demo: true } : {}),
+        approvals,
+      },
+      session
+    );
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     return Response.json(
@@ -49,18 +56,18 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await ensureAppSchema();
-    const { identity, demo } = await authenticateWriteRequest(request);
+    const session = await resolveSessionRequest(request);
     const db = getDb();
 
     const body = (await request.json()) as Record<string, unknown>;
     const result = await createApprovalRequest(db, {
-      orgId: identity.orgId,
-      tenantId: identity.tenantId,
+      orgId: session.orgId,
+      tenantId: session.tenantId,
       appSlug: APP_CONFIG.slug,
       title: String(body.title ?? ""),
       summary: String(body.summary ?? ""),
       actionType: String(body.actionType ?? "send_email_reminder"),
-      requestedBy: identity.email ?? identity.userId,
+      requestedBy: session.actor,
       targetRef: typeof body.targetRef === "string" ? body.targetRef : undefined,
       payload:
         body.payload && typeof body.payload === "object"
@@ -68,12 +75,13 @@ export async function POST(request: Request) {
           : {},
     });
 
-    return Response.json(
+    return jsonWithSession(
       {
         ok: true,
-        ...(demo ? { demo: true } : {}),
+        ...(session.demo ? { demo: true } : {}),
         ...result,
       },
+      session,
       { status: 201 }
     );
   } catch (err) {
@@ -91,7 +99,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     await ensureAppSchema();
-    const { identity, demo } = await authenticateWriteRequest(request);
+    const session = await resolveSessionRequest(request);
 
     const body = (await request.json()) as Record<string, unknown>;
     const id = String(body.id ?? body.nudgeId ?? "");
@@ -101,41 +109,61 @@ export async function PATCH(request: Request) {
     const actor =
       typeof body.approver === "string" && body.approver.trim()
         ? body.approver.trim()
-        : identity.email ?? identity.userId;
+        : session.actor;
+    const editedPayload =
+      body.editedPayload &&
+      typeof body.editedPayload === "object" &&
+      !Array.isArray(body.editedPayload)
+        ? (body.editedPayload as Record<string, unknown>)
+        : undefined;
 
     if (decision === "approved") {
       const result = await approveAndDispatchNudge({
-        orgId: identity.orgId,
+        orgId: session.orgId,
         nudgeId: id,
         approver: actor,
         rationale,
+        editedPayload,
+        editedSubject:
+          typeof body.editedSubject === "string" ? body.editedSubject : undefined,
+        editedBody:
+          typeof body.editedBody === "string" ? body.editedBody : undefined,
+        authHeaders: session.authHeaders,
       });
-      return Response.json({
+      return jsonWithSession(
+        {
+          ok: true,
+          ...(session.demo ? { demo: true } : {}),
+          approval: result.approvalRecord,
+          nudge: result.nudge,
+          receipt: result.operationReceipt,
+          feedbackSignal: result.feedbackSignal,
+          wasEdited: result.wasEdited,
+          forwarded: result.forwarded,
+        },
+        session
+      );
+    }
+
+    const result = await rejectRecoveryNudge({
+      orgId: session.orgId,
+      nudgeId: id,
+      approver: actor,
+      reason: rationale,
+      authHeaders: session.authHeaders,
+    });
+    return jsonWithSession(
+      {
         ok: true,
-        ...(demo ? { demo: true } : {}),
+        ...(session.demo ? { demo: true } : {}),
         approval: result.approvalRecord,
         nudge: result.nudge,
         receipt: result.operationReceipt,
         feedbackSignal: result.feedbackSignal,
         forwarded: result.forwarded,
-      });
-    }
-
-    const result = await rejectRecoveryNudge({
-      orgId: identity.orgId,
-      nudgeId: id,
-      approver: actor,
-      reason: rationale,
-    });
-    return Response.json({
-      ok: true,
-      ...(demo ? { demo: true } : {}),
-      approval: result.approvalRecord,
-      nudge: result.nudge,
-      receipt: result.operationReceipt,
-      feedbackSignal: result.feedbackSignal,
-      forwarded: result.forwarded,
-    });
+      },
+      session
+    );
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     return Response.json(

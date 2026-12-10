@@ -2,11 +2,14 @@ import {
   buildAgentCard,
   buildLlmsTxt,
   createAmosDb,
+  jsonWithSession,
   requireEntitlement,
+  resolveAmosSession,
   verifyAmosRequest,
   type AgentCardConfig,
   type AmosDb,
   type AmosIdentity,
+  type ResolvedAmosSession,
 } from "@amos/app-sdk";
 import {
   APP_NAME,
@@ -106,7 +109,7 @@ export const APP_CONFIG: AgentCardConfig = {
   ],
   governanceRails: {
     auth_policy:
-      "All write REST endpoints and MCP write tools require a verified AMOS JWT (JWKS or HS256 via X-Amos-Identity or Authorization: Bearer) with active 'app.access' entitlement. Unauthenticated writes fail closed with HTTP 401/403 unless explicit preview opt-in AMOS_DEMO_MODE=1 is configured.",
+      "Authenticated requests (X-Amos-Identity or Authorization: Bearer JWT with active 'app.access' entitlement) scope all reads and writes strictly to that firm's org_id via PostgreSQL FORCE RLS. Unauthenticated browser visitors receive an isolated per-session HttpOnly sandbox cookie (amos_sandbox_sid, bounded 250-session LRU, 2h TTL). MCP write tools (/api/mcp) strictly require valid JWT/Bearer auth unless explicit X-Amos-Sandbox header or AMOS_DEMO_MODE=1 is passed.",
     external_email_policy:
       "NEVER auto-send engagement letters, retainer follow-ups, conflict waivers, or digests externally. All outbound client communications MUST enter pending_approval in amos_approval_queue and require explicit human partner Approve & Send.",
     conflict_check_policy:
@@ -213,6 +216,17 @@ export async function resolveReadRequest(
     readOnlyPreview: !demoWriteEnabled,
   };
 }
+
+export async function resolveSessionRequest(
+  request: Request
+): Promise<ResolvedAmosSession> {
+  return resolveAmosSession(request, {
+    requiredEntitlement: "app.access",
+    sandboxActor: "David Sterling, Esq. (Sandbox)",
+  });
+}
+
+export { jsonWithSession };
 
 export function getAgentCard(): Record<string, unknown> {
   return buildAgentCard(APP_CONFIG);

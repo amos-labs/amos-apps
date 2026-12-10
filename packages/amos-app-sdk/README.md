@@ -73,7 +73,7 @@ Configure production environment variables in AMOS Managed Platform (never set `
 
 ```env
 DATABASE_URL=postgres://...
-AMOS_JWKS_URL=https://app.amoslabs.com/.well-known/jwks.json
+AMOS_JWKS_URL=https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json
 AMOS_APP_SHARED_SECRET=<service-to-service-hs256-secret>
 AMOS_PLATFORM_URL=https://app.amoslabs.com
 AMOS_PLATFORM_API_KEY=<platform-api-key>

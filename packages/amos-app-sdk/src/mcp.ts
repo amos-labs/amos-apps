@@ -270,7 +270,11 @@ export function createMcpHandler(config: CreateMcpHandlerOptions): McpHandler {
 
             if (requireAuth) {
               const ent = requireEntitlement(identity, entitlementKey, {
-                allowDemoMode: authConfig.allowDemoMode,
+                allowDemoMode:
+                  authConfig.allowSandboxHeader === true &&
+                  identity.orgId.startsWith("sandbox_")
+                    ? true
+                    : authConfig.allowDemoMode,
               });
               isDemo = ent.demo;
 

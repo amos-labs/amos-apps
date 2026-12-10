@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
   Bot,
@@ -8,14 +8,17 @@ import {
   CheckCircle2,
   Clock,
   DollarSign,
+  Edit3,
   ExternalLink,
   FileCheck2,
   FileText,
+  Lock,
   Mail,
   MessageSquare,
   PhoneMissed,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -99,15 +102,30 @@ export default function WinbackDashboard({
   checkoutUrl,
 }: WinbackDashboardProps) {
   const [snapshot, setSnapshot] = useState<WinbackSnapshot>(initialSnapshot);
+  const [sessionMode, setSessionMode] = useState<"sandbox" | "authenticated">(
+    initialSnapshot.mode ?? "sandbox"
+  );
   const [activeTab, setActiveTab] = useState<OpportunityType>("completed_job");
   const [selectedLocation, setSelectedLocation] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
-  const [toast, setToast] = useState<{ kind: "success" | "error"; text: string } | null>(
-    null
+
+  // Edit before Approve state
+  const [editingDraftIds, setEditingDraftIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [draftBodyEdits, setDraftBodyEdits] = useState<Record<string, string>>(
+    {}
   );
+  const [draftSubjectEdits, setDraftSubjectEdits] = useState<
+    Record<string, string>
+  >({});
+
+  const [toast, setToast] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
 
   // Add Record modal state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -134,11 +152,39 @@ export default function WinbackDashboard({
   }
 
   async function refreshSnapshot() {
-    const res = await fetch("/api/opportunities", { cache: "no-store" });
+    const res = await fetch("/api/opportunities", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
     if (!res.ok) throw new Error("Failed to refresh dashboard data");
     const data = (await res.json()) as WinbackSnapshot;
     setSnapshot(data);
+    if (data.mode) {
+      setSessionMode(data.mode);
+    }
   }
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/opportunities", {
+      cache: "no-store",
+      credentials: "same-origin",
+    })
+      .then((res) => (res.ok ? (res.json() as Promise<WinbackSnapshot>) : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setSnapshot(data);
+        if (data.mode) {
+          setSessionMode(data.mode);
+        }
+      })
+      .catch(() => {
+        // Initial SSR snapshot remains active if offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function handleQueueMessage(
     opp: Opportunity,
@@ -149,6 +195,7 @@ export default function WinbackDashboard({
     try {
       const res = await fetch("/api/opportunities", {
         method: "PATCH",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "queue_message",
@@ -159,41 +206,112 @@ export default function WinbackDashboard({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not draft message");
+      if (data.mode) setSessionMode(data.mode);
       await refreshSnapshot();
       showToast(
         "success",
         `Staged ${channel.toUpperCase()} draft for ${opp.customerName} in the Owner Approval Queue.`
       );
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "Failed to draft message");
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to draft message"
+      );
     } finally {
       setBusyId(null);
+    }
+  }
+
+  function toggleEditDraft(draft: ApprovalDraft) {
+    const nextOpen = !editingDraftIds[draft.id];
+    setEditingDraftIds((prev) => ({ ...prev, [draft.id]: nextOpen }));
+    if (nextOpen) {
+      setDraftBodyEdits((prev) =>
+        prev[draft.id] !== undefined ? prev : { ...prev, [draft.id]: draft.body }
+      );
+      if (draft.channel === "email") {
+        setDraftSubjectEdits((prev) =>
+          prev[draft.id] !== undefined
+            ? prev
+            : { ...prev, [draft.id]: draft.subject ?? "" }
+        );
+      }
+    }
+  }
+
+  function resetDraftEdits(draft: ApprovalDraft) {
+    setDraftBodyEdits((prev) => ({
+      ...prev,
+      [draft.id]: draft.initialBody ?? draft.body,
+    }));
+    if (draft.channel === "email") {
+      setDraftSubjectEdits((prev) => ({
+        ...prev,
+        [draft.id]: draft.initialSubject ?? draft.subject ?? "",
+      }));
     }
   }
 
   async function handleApproveDraft(draft: ApprovalDraft) {
     setBusyId(draft.id);
     try {
-      const editedBody = draftEdits[draft.id] ?? draft.body;
-      const res = await fetch("/api/opportunities", {
+      const candidateBody = (draftBodyEdits[draft.id] ?? draft.body).trim();
+      const candidateSubject =
+        draft.channel === "email"
+          ? (draftSubjectEdits[draft.id] ?? draft.subject ?? "").trim()
+          : draft.subject;
+      const bodyChanged = candidateBody !== draft.body;
+      const subjectChanged =
+        draft.channel === "email" &&
+        candidateSubject !== (draft.subject ?? "");
+      const hasEdits = bodyChanged || subjectChanged;
+
+      const res = await fetch("/api/approvals", {
         method: "PATCH",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "approve_send",
-          draftId: draft.id,
-          editedBody,
+          id: draft.id,
+          decision: "approved",
           actor: "Location Owner",
+          rationale: hasEdits
+            ? "Owner edited outreach copy before approving send"
+            : "Owner approved outreach dispatch",
+          ...(hasEdits
+            ? {
+                editedPayload: {
+                  draftId: draft.id,
+                  opportunityId: draft.opportunityId,
+                  opportunityType: draft.opportunityType,
+                  customerName: draft.customerName,
+                  businessLocation: draft.businessLocation,
+                  channel: draft.channel,
+                  destination: draft.destination,
+                  subject:
+                    draft.channel === "email"
+                      ? candidateSubject || null
+                      : draft.subject ?? null,
+                  body: candidateBody,
+                  offerSummary: draft.offerSummary ?? null,
+                },
+              }
+            : {}),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not approve draft");
+      if (data.mode) setSessionMode(data.mode);
+      setEditingDraftIds((prev) => ({ ...prev, [draft.id]: false }));
       await refreshSnapshot();
       showToast(
         "success",
-        `Receipt ${data.receipt?.id} logged — ${draft.channel.toUpperCase()} approved & sent to ${draft.customerName}.`
+        `Receipt ${data.receipt?.receipt_id ?? data.receiptLogEntry?.id} verified — ${draft.channel.toUpperCase()} approved${data.wasEdited ? " (edited)" : ""} & sent to ${draft.customerName}.`
       );
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "Approval failed");
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Approval failed"
+      );
     } finally {
       setBusyId(null);
     }
@@ -202,22 +320,24 @@ export default function WinbackDashboard({
   async function handleSkipDraft(draft: ApprovalDraft) {
     setBusyId(draft.id);
     try {
-      const res = await fetch("/api/opportunities", {
+      const res = await fetch("/api/approvals", {
         method: "PATCH",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "skip_draft",
-          draftId: draft.id,
+          id: draft.id,
+          decision: "denied",
           actor: "Location Owner",
-          reason: "Owner chose not to send outreach",
+          rationale: "Owner chose not to send outreach",
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not skip draft");
+      if (data.mode) setSessionMode(data.mode);
       await refreshSnapshot();
       showToast(
         "success",
-        `Skipped ${draft.customerName} — no customer message sent (${data.receipt?.id}).`
+        `Skipped ${draft.customerName} — no customer message sent (${data.receipt?.receipt_id ?? ""}).`
       );
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "Skip failed");
@@ -231,6 +351,7 @@ export default function WinbackDashboard({
     try {
       const res = await fetch("/api/opportunities", {
         method: "PATCH",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "mark_won",
@@ -241,6 +362,7 @@ export default function WinbackDashboard({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not mark won");
+      if (data.mode) setSessionMode(data.mode);
       await refreshSnapshot();
       showToast(
         "success",
@@ -261,6 +383,7 @@ export default function WinbackDashboard({
     try {
       const res = await fetch("/api/opportunities", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           type: formType,
@@ -277,7 +400,9 @@ export default function WinbackDashboard({
                 ? 1
                 : 0,
           responseSpeedSec:
-            formType === "missed_call" ? Number(formResponseSpeedSec) || 24 : undefined,
+            formType === "missed_call"
+              ? Number(formResponseSpeedSec) || 24
+              : undefined,
           googleReviewUrl:
             formType === "completed_job" && formGoogleReviewUrl
               ? formGoogleReviewUrl
@@ -289,6 +414,7 @@ export default function WinbackDashboard({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not add record");
+      if (data.mode) setSessionMode(data.mode);
       await refreshSnapshot();
       setActiveTab(formType);
       setIsAddModalOpen(false);
@@ -305,7 +431,10 @@ export default function WinbackDashboard({
           : `Added ${data.opportunity.customerName} to ${formType.replace("_", " ")} queue.`
       );
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "Failed to create record");
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to create record"
+      );
     } finally {
       setIsSubmittingModal(false);
     }
@@ -328,9 +457,12 @@ export default function WinbackDashboard({
     const filteredByLoc =
       selectedLocation === "all"
         ? snapshot.opportunities
-        : snapshot.opportunities.filter((o) => o.businessLocation === selectedLocation);
+        : snapshot.opportunities.filter(
+            (o) => o.businessLocation === selectedLocation
+          );
     return {
-      completed_job: filteredByLoc.filter((o) => o.type === "completed_job").length,
+      completed_job: filteredByLoc.filter((o) => o.type === "completed_job")
+        .length,
       dead_quote: filteredByLoc.filter((o) => o.type === "dead_quote").length,
       missed_call: filteredByLoc.filter((o) => o.type === "missed_call").length,
     };
@@ -339,7 +471,10 @@ export default function WinbackDashboard({
   const visibleOpportunities = useMemo(() => {
     return snapshot.opportunities.filter((opp) => {
       if (opp.type !== activeTab) return false;
-      if (selectedLocation !== "all" && opp.businessLocation !== selectedLocation) {
+      if (
+        selectedLocation !== "all" &&
+        opp.businessLocation !== selectedLocation
+      ) {
         return false;
       }
       if (statusFilter !== "all" && opp.status !== statusFilter) {
@@ -347,17 +482,27 @@ export default function WinbackDashboard({
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const hay = `${opp.customerName} ${opp.serviceType} ${opp.businessLocation} ${opp.notes}`.toLowerCase();
+        const hay =
+          `${opp.customerName} ${opp.serviceType} ${opp.businessLocation} ${opp.notes}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [snapshot.opportunities, activeTab, selectedLocation, statusFilter, searchQuery]);
+  }, [
+    snapshot.opportunities,
+    activeTab,
+    selectedLocation,
+    statusFilter,
+    searchQuery,
+  ]);
 
   const pendingDrafts = useMemo(() => {
     return snapshot.drafts.filter((d) => {
       if (d.status !== "pending_approval") return false;
-      if (selectedLocation !== "all" && d.businessLocation !== selectedLocation) {
+      if (
+        selectedLocation !== "all" &&
+        d.businessLocation !== selectedLocation
+      ) {
         return false;
       }
       return true;
@@ -368,7 +513,9 @@ export default function WinbackDashboard({
     const filtered =
       selectedLocation === "all"
         ? snapshot.receipts
-        : snapshot.receipts.filter((r) => r.businessLocation === selectedLocation);
+        : snapshot.receipts.filter(
+            (r) => r.businessLocation === selectedLocation
+          );
     return filtered.slice(0, 12);
   }, [snapshot.receipts, selectedLocation]);
 
@@ -384,16 +531,31 @@ export default function WinbackDashboard({
               <Sparkles className="h-5 w-5 text-white" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base sm:text-lg font-semibold tracking-tight text-white">
                   Win-Back Engine
                 </h1>
                 <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
                   AMOS Standalone
                 </span>
+                {sessionMode === "sandbox" ? (
+                  <span
+                    data-testid="sandbox-session-pill"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-200"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    Live Sandbox · Isolated Session
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                    <Lock className="h-3 w-3" />
+                    Authenticated RLS Workspace
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400">
-                5-Star Google Reviews • 30-Day Dead Quotes • Missed-Call Text-Back
+                5-Star Google Reviews • 30-Day Dead Quotes • Missed-Call
+                Text-Back
               </p>
             </div>
           </div>
@@ -430,7 +592,9 @@ export default function WinbackDashboard({
                 onChange={(e) => setSelectedLocation(e.target.value)}
                 className="rounded-lg border border-slate-700/80 bg-slate-900 pl-8 pr-7 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
               >
-                <option value="all">All Locations ({scorecard.locationCount})</option>
+                <option value="all">
+                  All Locations ({scorecard.locationCount})
+                </option>
                 {locations.map((loc) => (
                   <option key={loc} value={loc}>
                     {loc}
@@ -528,7 +692,9 @@ export default function WinbackDashboard({
                 <span className="text-2xl font-bold text-white">
                   {scorecard.reviewsRequested} / {scorecard.reviewsWon}
                 </span>
-                <span className="text-xs font-medium text-emerald-400">5★ verified</span>
+                <span className="text-xs font-medium text-emerald-400">
+                  5★ verified
+                </span>
               </div>
               <p className="mt-1 text-xs text-slate-400">
                 Direct Google review SMS &amp; email links
@@ -553,7 +719,8 @@ export default function WinbackDashboard({
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                {formatUsd(scorecard.deadQuotesPipelineUsd)} active 30-day quote pipeline
+                {formatUsd(scorecard.deadQuotesPipelineUsd)} active 30-day quote
+                pipeline
               </p>
             </div>
 
@@ -604,7 +771,7 @@ export default function WinbackDashboard({
                 </span>
               </div>
               <p className="mt-1 text-xs text-amber-200/80">
-                100% owner-governed — zero unapproved sends
+                100% owner-governed — Edit before Approve enabled
               </p>
             </div>
           </div>
@@ -741,7 +908,8 @@ export default function WinbackDashboard({
                     No records match your current filter.
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    Clear your filter or add a new opportunity record to queue outreach.
+                    Clear your filter or add a new opportunity record to queue
+                    outreach.
                   </p>
                 </div>
               ) : (
@@ -762,12 +930,13 @@ export default function WinbackDashboard({
                               {opp.ageDays}d old quote
                             </span>
                           )}
-                          {opp.type === "missed_call" && opp.responseSpeedSec && (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
-                              <Zap className="h-3 w-3" />
-                              {opp.responseSpeedSec}s text-back
-                            </span>
-                          )}
+                          {opp.type === "missed_call" &&
+                            opp.responseSpeedSec && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
+                                <Zap className="h-3 w-3" />
+                                {opp.responseSpeedSec}s text-back
+                              </span>
+                            )}
                           {opp.type === "completed_job" && (
                             <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
                               Completed {opp.ageDays}d ago
@@ -921,7 +1090,8 @@ export default function WinbackDashboard({
                         Human Approval Queue
                       </h2>
                       <p className="text-[11px] text-slate-400">
-                        Owner gate — zero customer SMS/email fires without your click
+                        Owner gate — Edit before Approve records preference
+                        episodes
                       </p>
                     </div>
                   </div>
@@ -931,7 +1101,7 @@ export default function WinbackDashboard({
                 </div>
               </div>
 
-              <div className="p-4 space-y-3.5 max-h-[540px] overflow-y-auto">
+              <div className="p-4 space-y-3.5 max-h-[600px] overflow-y-auto">
                 {pendingDrafts.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/50 p-6 text-center">
                     <CheckCircle2 className="mx-auto h-6 w-6 text-emerald-400/80" />
@@ -939,12 +1109,21 @@ export default function WinbackDashboard({
                       Approval queue is clear!
                     </p>
                     <p className="mt-1 text-[11px] text-slate-500">
-                      Click any &ldquo;Draft&rdquo; button on the left or invoke MCP tools to stage new outreach.
+                      Click any &ldquo;Draft&rdquo; button on the left or invoke
+                      MCP tools to stage new outreach.
                     </p>
                   </div>
                 ) : (
                   pendingDrafts.map((draft) => {
-                    const currentBody = draftEdits[draft.id] ?? draft.body;
+                    const isEditing = Boolean(editingDraftIds[draft.id]);
+                    const currentBody = draftBodyEdits[draft.id] ?? draft.body;
+                    const currentSubject =
+                      draftSubjectEdits[draft.id] ?? draft.subject ?? "";
+                    const isModified =
+                      currentBody.trim() !== draft.body.trim() ||
+                      (draft.channel === "email" &&
+                        currentSubject.trim() !== (draft.subject ?? "").trim());
+
                     return (
                       <div
                         key={draft.id}
@@ -969,17 +1148,40 @@ export default function WinbackDashboard({
                             <span className="text-xs font-semibold text-white">
                               {draft.customerName}
                             </span>
+                            {isModified && (
+                              <span className="rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                Edited
+                              </span>
+                            )}
                           </div>
 
-                          <span
-                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
-                              draft.requestedBy === "amos_mcp"
-                                ? "bg-violet-500/20 text-violet-300"
-                                : "bg-slate-800 text-slate-400"
-                            }`}
-                          >
-                            {draft.requestedBy === "amos_mcp" ? "AMOS MCP" : "Operator"}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleEditDraft(draft)}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                                isEditing
+                                  ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-200"
+                                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-indigo-500/40 hover:text-indigo-200"
+                              }`}
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              {isEditing
+                                ? "Done Editing"
+                                : "Edit before Approve"}
+                            </button>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                                draft.requestedBy === "amos_mcp"
+                                  ? "bg-violet-500/20 text-violet-300"
+                                  : "bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              {draft.requestedBy === "amos_mcp"
+                                ? "AMOS MCP"
+                                : "Operator"}
+                            </span>
+                          </div>
                         </div>
 
                         <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-1">
@@ -987,25 +1189,73 @@ export default function WinbackDashboard({
                           <span>{draft.businessLocation}</span>
                         </div>
 
-                        {draft.subject && (
-                          <div className="text-xs text-slate-200 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
-                            <span className="text-slate-500 mr-1.5">Subject:</span>
-                            {draft.subject}
+                        {isEditing ? (
+                          <div className="space-y-2 rounded-lg border border-indigo-500/30 bg-slate-900/70 p-2.5">
+                            {draft.channel === "email" && (
+                              <div>
+                                <label className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+                                  Email Subject
+                                </label>
+                                <input
+                                  type="text"
+                                  aria-label={`Edit subject for ${draft.customerName}`}
+                                  value={currentSubject}
+                                  onChange={(e) =>
+                                    setDraftSubjectEdits((prev) => ({
+                                      ...prev,
+                                      [draft.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                            )}
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="text-[10px] uppercase tracking-wider text-slate-400">
+                                  Outreach Copy (Preference Pair Captured on
+                                  Approve)
+                                </label>
+                                {isModified && (
+                                  <button
+                                    type="button"
+                                    onClick={() => resetDraftEdits(draft)}
+                                    className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                                  >
+                                    <RotateCcw className="h-2.5 w-2.5" />
+                                    Reset
+                                  </button>
+                                )}
+                              </div>
+                              <textarea
+                                aria-label={`Edit drafted message for ${draft.customerName}`}
+                                rows={draft.channel === "email" ? 5 : 3}
+                                value={currentBody}
+                                onChange={(e) =>
+                                  setDraftBodyEdits((prev) => ({
+                                    ...prev,
+                                    [draft.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-md border border-slate-700 bg-slate-950 p-2 text-xs leading-relaxed text-slate-100 focus:border-indigo-500 focus:outline-none"
+                              />
+                            </div>
                           </div>
+                        ) : (
+                          <>
+                            {currentSubject && (
+                              <div className="text-xs text-slate-200 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                                <span className="text-slate-500 mr-1.5">
+                                  Subject:
+                                </span>
+                                {currentSubject}
+                              </div>
+                            )}
+                            <p className="whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-900/80 p-2.5 text-xs leading-relaxed text-slate-200">
+                              {currentBody}
+                            </p>
+                          </>
                         )}
-
-                        <textarea
-                          aria-label={`Edit drafted message for ${draft.customerName}`}
-                          rows={draft.channel === "email" ? 5 : 3}
-                          value={currentBody}
-                          onChange={(e) =>
-                            setDraftEdits((prev) => ({
-                              ...prev,
-                              [draft.id]: e.target.value,
-                            }))
-                          }
-                          className="w-full rounded-lg border border-slate-800 bg-slate-900/80 p-2.5 text-xs leading-relaxed text-slate-200 focus:border-indigo-500 focus:outline-none"
-                        />
 
                         <div className="flex items-center justify-between gap-2 pt-1">
                           <button
@@ -1025,7 +1275,9 @@ export default function WinbackDashboard({
                             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
                           >
                             <Send className="h-3.5 w-3.5" />
-                            Approve &amp; Send
+                            {isModified
+                              ? "Approve Edited & Send"
+                              : "Approve & Send"}
                           </button>
                         </div>
                       </div>
@@ -1041,11 +1293,11 @@ export default function WinbackDashboard({
                 <div className="flex items-center gap-2">
                   <FileCheck2 className="h-4 w-4 text-emerald-400" />
                   <h2 className="text-sm font-semibold text-white">
-                    Governed Receipt Log
+                    OperationReceipt v2 Ledger
                   </h2>
                 </div>
-                <span className="text-[11px] text-slate-400">
-                  {snapshot.receipts.length} events
+                <span className="text-[11px] font-mono text-slate-400">
+                  amos.receipt.v2 • {snapshot.receipts.length}
                 </span>
               </div>
 
@@ -1053,9 +1305,9 @@ export default function WinbackDashboard({
                 {visibleReceipts.map((rcpt) => (
                   <div key={rcpt.id} className="px-4 py-3 space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono text-[11px] text-indigo-300">
-                          {rcpt.id}
+                          {rcpt.id.slice(0, 16)}
                         </span>
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
@@ -1070,6 +1322,11 @@ export default function WinbackDashboard({
                         >
                           {rcpt.action.replace(/_/g, " ")}
                         </span>
+                        {rcpt.wasEdited && (
+                          <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                            edited
+                          </span>
+                        )}
                       </div>
                       <span className="text-[11px] text-slate-500">
                         {formatTimestamp(rcpt.timestamp)}
@@ -1080,11 +1337,18 @@ export default function WinbackDashboard({
                       <span>
                         {rcpt.customerName} • {rcpt.actor}
                       </span>
-                      {rcpt.revenueImpactUsd !== undefined && (
-                        <span className="font-semibold text-emerald-400">
-                          +{formatUsd(rcpt.revenueImpactUsd)}
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {rcpt.receiptHash && (
+                          <span className="font-mono text-[10px] text-slate-500">
+                            sha256:{rcpt.receiptHash.slice(0, 10)}…
+                          </span>
+                        )}
+                        {rcpt.revenueImpactUsd !== undefined && (
+                          <span className="font-semibold text-emerald-400">
+                            +{formatUsd(rcpt.revenueImpactUsd)}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1100,11 +1364,14 @@ export default function WinbackDashboard({
           <div>
             <p className="font-medium text-slate-200">
               Review, Quote &amp; Missed-Call Win-Back Engine (
-              <span className="font-mono text-indigo-300">amos-winback-engine</span>)
+              <span className="font-mono text-indigo-300">
+                amos-winback-engine
+              </span>
+              )
             </p>
             <p className="mt-0.5 text-slate-500">
-              AMOS Labs Standalone Micro-Business • $79/mo per location • SES/SMS Approval
-              Queue &amp; JSON-RPC 2.0 MCP
+              AMOS Labs Standalone Micro-Business • $79/mo per location •
+              OperationReceipt v2 &amp; JSON-RPC 2.0 MCP
             </p>
           </div>
 
@@ -1115,7 +1382,10 @@ export default function WinbackDashboard({
             >
               /.well-known/agent.json
             </a>
-            <a href="/llms.txt" className="hover:text-indigo-300 transition-colors">
+            <a
+              href="/llms.txt"
+              className="hover:text-indigo-300 transition-colors"
+            >
               /llms.txt
             </a>
             <a
@@ -1124,10 +1394,16 @@ export default function WinbackDashboard({
             >
               /agent-context.md
             </a>
-            <a href="/api/mcp" className="hover:text-indigo-300 transition-colors">
+            <a
+              href="/api/mcp"
+              className="hover:text-indigo-300 transition-colors"
+            >
               /api/mcp
             </a>
-            <a href="/api/health" className="hover:text-indigo-300 transition-colors">
+            <a
+              href="/api/health"
+              className="hover:text-indigo-300 transition-colors"
+            >
               /api/health
             </a>
             <span className="text-slate-700">|</span>
@@ -1162,7 +1438,10 @@ export default function WinbackDashboard({
           <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <div>
-                <h2 id="add-record-title" className="text-base font-semibold text-white">
+                <h2
+                  id="add-record-title"
+                  className="text-base font-semibold text-white"
+                >
                   Add Win-Back Record
                 </h2>
                 <p className="text-xs text-slate-400">

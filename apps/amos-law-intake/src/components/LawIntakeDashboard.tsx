@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -110,6 +110,11 @@ export function LawIntakeDashboard({
     message: string;
   } | null>(null);
   const [partnerSigner, setPartnerSigner] = useState("David Sterling, Esq.");
+  const [sessionMode, setSessionMode] = useState<"sandbox" | "authenticated">("sandbox");
+  const [editingApprovalId, setEditingApprovalId] = useState<string | null>(null);
+  const [editDrafts, setEditDrafts] = useState<
+    Record<string, { subject: string; draftBody: string }>
+  >({});
 
   function notify(kind: "success" | "warning" | "error", message: string) {
     setToast({ kind, message });
@@ -122,6 +127,9 @@ export function LawIntakeDashboard({
     const res = await fetch("/api/intakes", { cache: "no-store" });
     const json = await res.json();
     if (res.ok && json.ok) {
+      if (json.mode === "authenticated" || json.mode === "sandbox") {
+        setSessionMode(json.mode);
+      }
       setData({
         intakes: json.intakes,
         approvals: json.approvals,
@@ -131,6 +139,29 @@ export function LawIntakeDashboard({
       });
     }
   }
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/intakes", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((json) => {
+        if (cancelled || !json?.ok) return;
+        if (json.mode === "authenticated" || json.mode === "sandbox") {
+          setSessionMode(json.mode);
+        }
+        setData({
+          intakes: json.intakes,
+          approvals: json.approvals,
+          receipts: json.receipts,
+          metrics: json.metrics,
+          weeklyDigest: json.weeklyDigest,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function patchAction(payload: Record<string, unknown>) {
     const res = await fetch("/api/intakes", {
@@ -145,6 +176,9 @@ export function LawIntakeDashboard({
           ? json.error
           : json.error?.message || "Action failed";
       throw new Error(errMsg);
+    }
+    if (json.mode === "authenticated" || json.mode === "sandbox") {
+      setSessionMode(json.mode);
     }
     if (json.snapshot) {
       setData({
@@ -292,17 +326,40 @@ export function LawIntakeDashboard({
     }
   }
 
+  function toggleEditApproval(item: ApprovalItem) {
+    if (editingApprovalId === item.id) {
+      setEditingApprovalId(null);
+      return;
+    }
+    setEditDrafts((prev) => ({
+      ...prev,
+      [item.id]: prev[item.id] ?? {
+        subject: item.subject,
+        draftBody: item.draftBody,
+      },
+    }));
+    setEditingApprovalId(item.id);
+  }
+
   async function handleApproveItem(approvalId: string) {
     setBusyId(`approve-${approvalId}`);
     try {
+      const edited = editDrafts[approvalId];
       const result = await patchAction({
         action: "approve_item",
         approvalId,
         partnerName: partnerSigner,
+        ...(edited
+          ? {
+              editedSubject: edited.subject,
+              editedDraftBody: edited.draftBody,
+            }
+          : {}),
       });
+      setEditingApprovalId((prev) => (prev === approvalId ? null : prev));
       notify(
         "success",
-        `Approved & sent by ${partnerSigner}. OperationReceipt ${result.receipt?.id} recorded.`
+        `Approved${result.wasEdited ? " (with partner redlines)" : ""} & sent by ${partnerSigner}. OperationReceipt ${result.receipt?.id} recorded.`
       );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Approval failed");
@@ -334,6 +391,7 @@ export function LawIntakeDashboard({
         activePath="/"
         stripeCheckoutUrl={stripeCheckoutUrl}
         pendingApprovalCount={data.metrics.awaitingPartnerApproval}
+        sessionMode={sessionMode}
       />
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
@@ -896,6 +954,17 @@ export function LawIntakeDashboard({
                         <button
                           type="button"
                           disabled={busyId !== null}
+                          onClick={() => toggleEditApproval(item)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3.5 py-2 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/20 disabled:opacity-50"
+                        >
+                          <FileSignature className="h-3.5 w-3.5" />
+                          {editingApprovalId === item.id
+                            ? "Close Editor"
+                            : "Edit before Approve"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId !== null}
                           onClick={() => handleRejectItem(item.id)}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:border-rose-500/40 hover:text-rose-200 disabled:opacity-50"
                         >
@@ -913,14 +982,62 @@ export function LawIntakeDashboard({
                           ) : (
                             <Send className="h-3.5 w-3.5" />
                           )}
-                          Approve &amp; Send
+                          {editDrafts[item.id] ? "Approve Edited & Send" : "Approve & Send"}
                         </button>
                       </div>
                     </div>
 
-                    <pre className="mt-4 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-xl border border-slate-800 bg-slate-950/90 p-4 font-sans text-xs leading-relaxed text-slate-200">
-                      {item.draftBody}
-                    </pre>
+                    {editingApprovalId === item.id ? (
+                      <div className="mt-4 space-y-3 rounded-xl border border-indigo-500/35 bg-slate-950/95 p-4">
+                        <div className="flex items-center justify-between text-[11px] text-indigo-300">
+                          <span className="font-semibold">
+                            Partner Redline Mode — Initial AI draft is preserved for preference learning
+                          </span>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-300">
+                            Subject Line
+                          </label>
+                          <input
+                            type="text"
+                            value={editDrafts[item.id]?.subject ?? item.subject}
+                            onChange={(e) =>
+                              setEditDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: {
+                                  subject: e.target.value,
+                                  draftBody: prev[item.id]?.draftBody ?? item.draftBody,
+                                },
+                              }))
+                            }
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-300">
+                            Draft Body
+                          </label>
+                          <textarea
+                            rows={9}
+                            value={editDrafts[item.id]?.draftBody ?? item.draftBody}
+                            onChange={(e) =>
+                              setEditDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: {
+                                  subject: prev[item.id]?.subject ?? item.subject,
+                                  draftBody: e.target.value,
+                                },
+                              }))
+                            }
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 p-3 font-sans text-xs leading-relaxed text-slate-100 focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <pre className="mt-4 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-xl border border-slate-800 bg-slate-950/90 p-4 font-sans text-xs leading-relaxed text-slate-200">
+                        {editDrafts[item.id]?.draftBody ?? item.draftBody}
+                      </pre>
+                    )}
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                       <span className="inline-flex items-center gap-1.5">

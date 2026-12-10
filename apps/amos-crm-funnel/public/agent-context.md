@@ -65,7 +65,7 @@ AMOS CRM & Marketing Funnel runs as a standalone Next.js 16 web service exposing
 ## 5. Billing & Stripe Connect Flow
 
 - **Included with AMOS:** Active AMOS workspace operators use `amos-crm-funnel` as a bundled standalone app with zero per-seat CRM tax.
-- **Standalone Commercial License ($79/mo):** External SMBs and agencies subscribe via Stripe Connect checkout (`NEXT_PUBLIC_STRIPE_CHECKOUT_URL`, defaulting to `https://marketplace.amoslabs.com/apps/amos-crm-marketing`).
+- **Standalone Commercial License ($79/mo):** External SMBs and agencies subscribe via Stripe Connect checkout (`NEXT_PUBLIC_STRIPE_CHECKOUT_URL`, defaulting to `https://buy.stripe.com/9B63cvaeocW7bWr9Qt5os02`).
 - **Revenue Attribution:** Won deals automatically link `stripeCustomerId` and roll up into first-party channel MRR without third-party tracking cookies.
 
 ---

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Edit3,
   ExternalLink,
   FileCheck2,
   FileText,
@@ -25,11 +26,12 @@ import {
 } from "lucide-react";
 import {
   PROFESSIONS,
+  type AmosSessionMode,
   type ApprovalItem,
   type ComplianceSummary,
   type LicenseStatus,
   type LicenseWithMetrics,
-  type ReceiptLogEntry,
+  type OperationReceiptV2,
   type RenewalBinder,
 } from "@/lib/types";
 import LogCreditModal from "./LogCreditModal";
@@ -40,11 +42,13 @@ export interface DashboardPayload {
   licenses: LicenseWithMetrics[];
   summary: ComplianceSummary;
   approvals: ApprovalItem[];
-  receipts: ReceiptLogEntry[];
+  receipts: OperationReceiptV2[];
 }
 
 interface ConciergeDashboardProps {
   initialData: DashboardPayload;
+  initialMode: AmosSessionMode;
+  needsSessionInit?: boolean;
   checkoutUrl: string;
 }
 
@@ -54,29 +58,29 @@ const STATUS_BADGE_STYLES: Record<
 > = {
   compliant: {
     label: "compliant",
-    className:
-      "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+    className: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
     dotClass: "bg-emerald-400",
   },
   at_risk: {
     label: "at_risk",
-    className:
-      "border-amber-500/35 bg-amber-500/15 text-amber-200",
+    className: "border-amber-500/35 bg-amber-500/15 text-amber-200",
     dotClass: "bg-amber-400",
   },
   overdue: {
     label: "overdue",
-    className:
-      "border-rose-500/40 bg-rose-500/15 text-rose-200",
+    className: "border-rose-500/40 bg-rose-500/15 text-rose-200",
     dotClass: "bg-rose-400",
   },
 };
 
 export default function ConciergeDashboard({
   initialData,
+  initialMode,
+  needsSessionInit = false,
   checkoutUrl,
 }: ConciergeDashboardProps) {
   const [data, setData] = useState<DashboardPayload>(initialData);
+  const [sessionMode, setSessionMode] = useState<AmosSessionMode>(initialMode);
   const [selectedProfession, setSelectedProfession] = useState<string>("All");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -85,7 +89,24 @@ export default function ConciergeDashboard({
   const [activeBinder, setActiveBinder] = useState<RenewalBinder | null>(null);
   const [loadingBinderId, setLoadingBinderId] = useState<string | null>(null);
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
-  const [busyQueueLicenseId, setBusyQueueLicenseId] = useState<string | null>(null);
+  const [busyQueueLicenseId, setBusyQueueLicenseId] = useState<string | null>(
+    null
+  );
+
+  // Edit before Approve state
+  const [editingApprovalId, setEditingApprovalId] = useState<string | null>(
+    null
+  );
+  const [editDraft, setEditDraft] = useState<{
+    subject: string;
+    bodyPreview: string;
+    rationale: string;
+  }>({
+    subject: "",
+    bodyPreview: "",
+    rationale: "",
+  });
+
   const [toast, setToast] = useState<string | null>(null);
 
   function showToast(message: string) {
@@ -100,6 +121,7 @@ export default function ConciergeDashboard({
     if (!res.ok) return;
     const next = await res.json();
     if (next.ok) {
+      if (next.mode) setSessionMode(next.mode);
       setData({
         licenses: next.licenses,
         summary: next.summary,
@@ -107,6 +129,40 @@ export default function ConciergeDashboard({
         receipts: next.receipts,
       });
     }
+  }
+
+  useEffect(() => {
+    if (!needsSessionInit) return;
+    let active = true;
+    (async () => {
+      const res = await fetch("/api/licenses", { cache: "no-store" });
+      if (!active || !res.ok) return;
+      const next = await res.json();
+      if (!active || !next.ok) return;
+      if (next.mode) setSessionMode(next.mode);
+      setData({
+        licenses: next.licenses,
+        summary: next.summary,
+        approvals: next.approvals,
+        receipts: next.receipts,
+      });
+    })();
+    return () => {
+      active = false;
+    };
+  }, [needsSessionInit]);
+
+  function openEditBeforeApprove(item: ApprovalItem) {
+    if (editingApprovalId === item.id) {
+      setEditingApprovalId(null);
+      return;
+    }
+    setEditingApprovalId(item.id);
+    setEditDraft({
+      subject: item.subject,
+      bodyPreview: item.bodyPreview,
+      rationale: "Refined compliance reminder copy prior to staff delivery",
+    });
   }
 
   async function openBinder(licenseId: string) {
@@ -118,6 +174,7 @@ export default function ConciergeDashboard({
       );
       const payload = await res.json();
       if (res.ok && payload.ok) {
+        if (payload.mode) setSessionMode(payload.mode);
         setActiveBinder(payload.binder);
         await refreshState();
       }
@@ -127,27 +184,46 @@ export default function ConciergeDashboard({
   }
 
   async function handleApprovalDecision(
-    approvalId: string,
-    action: "approve_reminder" | "reject_reminder"
+    item: ApprovalItem,
+    action: "approve_reminder" | "reject_reminder",
+    withEdits = false
   ) {
-    setBusyApprovalId(approvalId);
+    setBusyApprovalId(item.id);
     try {
-      const res = await fetch("/api/licenses", {
+      const bodyPayload: Record<string, unknown> = {
+        id: item.id,
+        decision: action === "approve_reminder" ? "approved" : "denied",
+        rationale: withEdits
+          ? editDraft.rationale.trim() ||
+            "Edited compliance reminder before approval"
+          : action === "approve_reminder"
+            ? "Approved staff renewal reminder"
+            : "Rejected staff renewal reminder",
+      };
+
+      if (withEdits && action === "approve_reminder") {
+        bodyPayload.editedPayload = {
+          subject: editDraft.subject.trim() || item.subject,
+          bodyPreview: editDraft.bodyPreview.trim() || item.bodyPreview,
+        };
+      }
+
+      const res = await fetch("/api/approvals", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action,
-          approvalId,
-          decidedBy: "Compliance Admin",
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       const payload = await res.json();
       if (res.ok && payload.ok) {
+        if (payload.mode) setSessionMode(payload.mode);
+        if (editingApprovalId === item.id) {
+          setEditingApprovalId(null);
+        }
         await refreshState();
         showToast(
           action === "approve_reminder"
-            ? "Renewal reminder approved & dispatched — receipt recorded."
-            : "Draft reminder rejected — receipt recorded."
+            ? `Reminder approved${payload.wasEdited ? " (with edits)" : ""} & dispatched — SHA-256 receipt recorded.`
+            : "Draft reminder rejected — SHA-256 receipt recorded."
         );
       }
     } finally {
@@ -168,8 +244,11 @@ export default function ConciergeDashboard({
       });
       const payload = await res.json();
       if (res.ok && payload.ok) {
+        if (payload.mode) setSessionMode(payload.mode);
         await refreshState();
-        showToast(`Drafted reminder for ${holderName} in the Human Approval Queue.`);
+        showToast(
+          `Drafted reminder for ${holderName} in the Human Approval Queue.`
+        );
       }
     } finally {
       setBusyQueueLicenseId(null);
@@ -187,7 +266,10 @@ export default function ConciergeDashboard({
   const filteredLicenses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return data.licenses.filter((lic) => {
-      if (selectedProfession !== "All" && lic.profession !== selectedProfession) {
+      if (
+        selectedProfession !== "All" &&
+        lic.profession !== selectedProfession
+      ) {
         return false;
       }
       if (selectedStatus !== "all" && lic.status !== selectedStatus) {
@@ -232,16 +314,27 @@ export default function ConciergeDashboard({
                 <ShieldCheck className="h-5 w-5 text-white" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-base font-bold tracking-tight text-white">
                     CEU &amp; License Renewal Concierge
                   </span>
                   <span className="hidden sm:inline-flex items-center rounded-full border border-indigo-500/35 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
                     AMOS Standalone
                   </span>
+                  {sessionMode === "sandbox" ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      Live Sandbox · Isolated Session
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                      Authenticated · Org RLS
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-400">
-                  Multi-State CE Gap Engine &middot; Human-Approved Staff Outreach &middot; MCP Native
+                  Multi-State CE Gap Engine &middot; Qwen4 Staff Outreach &middot; OperationReceipt v2
                 </p>
               </div>
             </div>
@@ -315,7 +408,8 @@ export default function ConciergeDashboard({
             <div className="max-w-2xl">
               <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300 mb-3">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Zero-Lapse Compliance Loop Active across {data.summary.statesCovered} States
+                Zero-Lapse Compliance Loop Active across{" "}
+                {data.summary.statesCovered} States
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
                 Never Miss a State License Renewal or Mandatory Ethics Audit
@@ -323,8 +417,11 @@ export default function ConciergeDashboard({
               <p className="mt-2 text-sm text-slate-300 leading-relaxed">
                 Track RN/NP, CPA, Real Estate, Insurance, and Licensed Trade continuing education
                 deficits in real time. Every outbound staff reminder pauses in the{" "}
-                <span className="text-indigo-300 font-medium">AMOS Human Approval Queue</span>{" "}
-                before sending, and every completed certificate updates your printable audit binder instantly.
+                <span className="text-indigo-300 font-medium">
+                  AMOS Human Approval Queue
+                </span>{" "}
+                with inline <strong>Edit before Approve</strong> preference learning, and every
+                action emits a verifiable SHA-256 <code>OperationReceipt v2</code>.
               </p>
             </div>
 
@@ -364,8 +461,11 @@ export default function ConciergeDashboard({
                 </span>
               </div>
               <div className="mt-2 text-xs text-slate-400">
-                {data.summary.compliantCount} compliant &middot; {data.summary.atRiskCount} at risk
-                {data.summary.overdueCount > 0 ? ` · ${data.summary.overdueCount} overdue` : ""}
+                {data.summary.compliantCount} compliant &middot;{" "}
+                {data.summary.atRiskCount} at risk
+                {data.summary.overdueCount > 0
+                  ? ` · ${data.summary.overdueCount} overdue`
+                  : ""}
               </div>
             </div>
 
@@ -445,7 +545,9 @@ export default function ConciergeDashboard({
                     <span>{prof}</span>
                     <span
                       className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
-                        active ? "bg-indigo-400/25 text-indigo-100" : "bg-slate-800 text-slate-400"
+                        active
+                          ? "bg-indigo-400/25 text-indigo-100"
+                          : "bg-slate-800 text-slate-400"
                       }`}
                     >
                       {professionCounts[prof] ?? 0}
@@ -508,7 +610,9 @@ export default function ConciergeDashboard({
                 {filteredLicenses.map((lic) => {
                   const statusStyle = STATUS_BADGE_STYLES[lic.status];
                   const isOverdue = lic.daysUntilExpiration < 0;
-                  const isUrgent = lic.daysUntilExpiration <= 30 && lic.daysUntilExpiration >= 0;
+                  const isUrgent =
+                    lic.daysUntilExpiration <= 30 &&
+                    lic.daysUntilExpiration >= 0;
 
                   return (
                     <div
@@ -531,7 +635,9 @@ export default function ConciergeDashboard({
                             <span
                               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${statusStyle.className}`}
                             >
-                              <span className={`h-1.5 w-1.5 rounded-full ${statusStyle.dotClass}`} />
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${statusStyle.dotClass}`}
+                              />
                               {statusStyle.label}
                             </span>
                           </div>
@@ -583,7 +689,8 @@ export default function ConciergeDashboard({
                           <div className="w-48">
                             <div className="flex items-center justify-between text-xs mb-1.5">
                               <span className="font-semibold text-white tabular-nums">
-                                {lic.completedTotalHours} / {lic.requiredTotalHours} hrs
+                                {lic.completedTotalHours} /{" "}
+                                {lic.requiredTotalHours} hrs
                               </span>
                               <span
                                 className={`font-medium tabular-nums ${
@@ -603,15 +710,17 @@ export default function ConciergeDashboard({
                                   lic.auditReady
                                     ? "bg-emerald-400"
                                     : lic.status === "overdue"
-                                    ? "bg-rose-500"
-                                    : "bg-indigo-400"
+                                      ? "bg-rose-500"
+                                      : "bg-indigo-400"
                                 }`}
                                 style={{ width: `${lic.completionPercent}%` }}
                               />
                             </div>
                             <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
                               <span>{lic.credits.length} verified certs</span>
-                              <span className="tabular-nums">{lic.completionPercent}%</span>
+                              <span className="tabular-nums">
+                                {lic.completionPercent}%
+                              </span>
                             </div>
                           </div>
 
@@ -621,8 +730,8 @@ export default function ConciergeDashboard({
                                 isOverdue
                                   ? "text-rose-300"
                                   : isUrgent
-                                  ? "text-amber-300"
-                                  : "text-slate-100"
+                                    ? "text-amber-300"
+                                    : "text-slate-100"
                               }`}
                             >
                               {isOverdue
@@ -649,8 +758,10 @@ export default function ConciergeDashboard({
                               <button
                                 type="button"
                                 disabled={busyQueueLicenseId === lic.id}
-                                onClick={() => handleQueueReminder(lic.id, lic.holderName)}
-                                title="Draft automated staff reminder email in Human Approval Queue"
+                                onClick={() =>
+                                  handleQueueReminder(lic.id, lic.holderName)
+                                }
+                                title="Draft automated staff reminder email via AMOS Qwen4 into Human Approval Queue"
                                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-50 transition-colors"
                               >
                                 <Mail className="h-3.5 w-3.5" />
@@ -669,7 +780,9 @@ export default function ConciergeDashboard({
                               }`}
                             >
                               <FileText className="h-3.5 w-3.5" />
-                              {loadingBinderId === lic.id ? "Loading..." : "Binder"}
+                              {loadingBinderId === lic.id
+                                ? "Loading..."
+                                : "Binder"}
                             </button>
                           </div>
                         </div>
@@ -698,7 +811,7 @@ export default function ConciergeDashboard({
                       AMOS Human Approval Queue &mdash; Staff Renewal Reminders
                     </h2>
                     <p className="text-xs text-slate-400">
-                      AI concierge drafts emails automatically; human sign-off required before external delivery
+                      AI concierge drafts emails via AMOS Qwen4; Edit before Approve or sign off directly
                     </p>
                   </div>
                 </div>
@@ -719,72 +832,169 @@ export default function ConciergeDashboard({
                     </p>
                   </div>
                 ) : (
-                  pendingApprovals.map((item) => (
-                    <div
-                      key={item.id}
-                      className="rounded-xl border border-slate-800 bg-slate-900/75 p-4 space-y-2.5"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                                item.riskLevel === "high"
-                                  ? "bg-rose-500/20 text-rose-200"
-                                  : item.riskLevel === "medium"
-                                  ? "bg-amber-500/20 text-amber-200"
-                                  : "bg-indigo-500/20 text-indigo-200"
+                  pendingApprovals.map((item) => {
+                    const isEditing = editingApprovalId === item.id;
+                    const isBusy = busyApprovalId === item.id;
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-slate-800 bg-slate-900/75 p-4 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                  item.riskLevel === "high"
+                                    ? "bg-rose-500/20 text-rose-200"
+                                    : item.riskLevel === "medium"
+                                      ? "bg-amber-500/20 text-amber-200"
+                                      : "bg-indigo-500/20 text-indigo-200"
+                                }`}
+                              >
+                                {item.riskLevel} risk
+                              </span>
+                              <span className="text-xs font-medium text-slate-300">
+                                To: {item.recipientName}{" "}
+                                <span className="text-slate-500">
+                                  &lt;{item.recipientEmail}&gt;
+                                </span>
+                              </span>
+                            </div>
+                            {!isEditing && (
+                              <h3 className="mt-1 text-sm font-semibold text-white">
+                                {item.subject}
+                              </h3>
+                            )}
+                          </div>
+                        </div>
+
+                        {isEditing ? (
+                          <div className="rounded-lg border border-indigo-500/40 bg-slate-950/90 p-3.5 space-y-3">
+                            <div className="flex items-center justify-between text-xs text-indigo-300 font-medium">
+                              <span>
+                                Edit before Approve — captures (initial_draft, final_output) learning episode
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setEditingApprovalId(null)}
+                                className="text-slate-400 hover:text-white"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] font-medium text-slate-300">
+                                Edited Subject Line
+                              </span>
+                              <input
+                                type="text"
+                                value={editDraft.subject}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({
+                                    ...d,
+                                    subject: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] font-medium text-slate-300">
+                                Edited Reminder Body
+                              </span>
+                              <textarea
+                                rows={3}
+                                value={editDraft.bodyPreview}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({
+                                    ...d,
+                                    bodyPreview: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] font-medium text-slate-300">
+                                Compliance Admin Rationale
+                              </span>
+                              <input
+                                type="text"
+                                value={editDraft.rationale}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({
+                                    ...d,
+                                    rationale: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                              />
+                            </label>
+                          </div>
+                        ) : (
+                          <p className="rounded-lg border border-slate-800/80 bg-slate-950/70 p-3 text-xs text-slate-300 leading-relaxed">
+                            {item.bodyPreview}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                          <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                            <AlertCircle className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                            {item.rationale}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openEditBeforeApprove(item)}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                                isEditing
+                                  ? "border-indigo-400 bg-indigo-500/20 text-indigo-100"
+                                  : "border-slate-700 text-slate-200 hover:border-indigo-500/50"
                               }`}
                             >
-                              {item.riskLevel} risk
-                            </span>
-                            <span className="text-xs font-medium text-slate-300">
-                              To: {item.recipientName}{" "}
-                              <span className="text-slate-500">&lt;{item.recipientEmail}&gt;</span>
-                            </span>
+                              <Edit3 className="h-3.5 w-3.5" />
+                              Edit before Approve
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                handleApprovalDecision(
+                                  item,
+                                  "reject_reminder",
+                                  false
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-50 transition-colors"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                handleApprovalDecision(
+                                  item,
+                                  "approve_reminder",
+                                  isEditing
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              {isEditing
+                                ? "Save Edits & Approve"
+                                : "Approve & Send"}
+                            </button>
                           </div>
-                          <h3 className="mt-1 text-sm font-semibold text-white">
-                            {item.subject}
-                          </h3>
                         </div>
                       </div>
-
-                      <p className="rounded-lg border border-slate-800/80 bg-slate-950/70 p-3 text-xs text-slate-300 leading-relaxed">
-                        {item.bodyPreview}
-                      </p>
-
-                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                        <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                          <AlertCircle className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
-                          {item.rationale}
-                        </span>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={busyApprovalId === item.id}
-                            onClick={() =>
-                              handleApprovalDecision(item.id, "reject_reminder")
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-50 transition-colors"
-                          >
-                            <XCircle className="h-3.5 w-3.5" />
-                            Reject
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyApprovalId === item.id}
-                            onClick={() =>
-                              handleApprovalDecision(item.id, "approve_reminder")
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            Approve &amp; Send
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
 
                 {decidedApprovals.length > 0 && (
@@ -801,15 +1011,24 @@ export default function ConciergeDashboard({
                           <span className="text-slate-300 truncate max-w-md">
                             {item.recipientName} &mdash; {item.subject}
                           </span>
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                              item.status === "approved_sent"
-                                ? "bg-emerald-500/15 text-emerald-300"
-                                : "bg-slate-800 text-slate-400"
-                            }`}
-                          >
-                            {item.status === "approved_sent" ? "Approved & Sent" : "Rejected"}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {item.wasEdited && (
+                              <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+                                Edited
+                              </span>
+                            )}
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                                item.status === "approved_sent"
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              {item.status === "approved_sent"
+                                ? "Approved & Sent"
+                                : "Rejected"}
+                            </span>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -818,7 +1037,7 @@ export default function ConciergeDashboard({
               </div>
             </div>
 
-            {/* Right: Live Audit Receipt Log */}
+            {/* Right: Live Canonical OperationReceiptV2 Log */}
             <div className="lg:col-span-5 rounded-2xl border border-slate-800/80 bg-[#0d1323] overflow-hidden flex flex-col">
               <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
                 <div className="flex items-center gap-2.5">
@@ -827,10 +1046,10 @@ export default function ConciergeDashboard({
                   </div>
                   <div>
                     <h2 className="text-sm font-semibold text-white">
-                      Immutable Receipt &amp; Audit Log
+                      OperationReceipt v2 Ledger (SHA-256)
                     </h2>
                     <p className="text-xs text-slate-400">
-                      Every credit, binder, and outbound decision is cryptographically hashed
+                      Every credit, binder, and outbound decision emits amos.receipt.v2
                     </p>
                   </div>
                 </div>
@@ -839,26 +1058,32 @@ export default function ConciergeDashboard({
               <div className="p-4 space-y-2.5 max-h-[460px] overflow-y-auto">
                 {data.receipts.map((rec) => (
                   <div
-                    key={rec.id}
+                    key={rec.receipt_id}
                     className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-3.5 space-y-1"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center rounded bg-indigo-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-indigo-300">
-                        {rec.action}
+                        {rec.operation}
                       </span>
                       <span className="font-mono text-[11px] text-emerald-300/90">
-                        {rec.receiptHash}
+                        sha256:{rec.receipt_hash.slice(0, 12)}…
                       </span>
                     </div>
-                    <div className="text-xs font-medium text-white">
-                      {rec.target}
-                    </div>
+                    {typeof rec.metadata?.target === "string" && (
+                      <div className="text-xs font-medium text-white">
+                        {rec.metadata.target}
+                      </div>
+                    )}
                     <p className="text-xs text-slate-400 leading-relaxed">
-                      {rec.details}
+                      {rec.intent?.summary || rec.result_summary}
                     </p>
                     <div className="flex items-center justify-between pt-1 text-[10px] text-slate-500 font-mono">
-                      <span>{rec.actor}</span>
-                      <span>{new Date(rec.timestamp).toLocaleTimeString()}</span>
+                      <span>
+                        {rec.receipt_id} · {rec.actor}
+                      </span>
+                      <span>
+                        {new Date(rec.created_at).toLocaleTimeString()}
+                      </span>
                     </div>
                   </div>
                 ))}

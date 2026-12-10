@@ -1,7 +1,7 @@
 import { AmosAuthError } from "@amos/app-sdk";
 import {
-  authenticateWriteRequest,
-  resolveReadRequest,
+  jsonWithSession,
+  resolveSessionRequest,
 } from "../../../lib/amos.ts";
 import {
   addInvoice,
@@ -46,7 +46,7 @@ const VALID_RECOVERY_METHODS = new Set<string>([
 
 export async function GET(request: Request): Promise<Response> {
   try {
-    const readCtx = await resolveReadRequest(request);
+    const session = await resolveSessionRequest(request);
     const url = new URL(request.url);
     const bucketParam = url.searchParams.get("bucket");
     const statusParam = url.searchParams.get("status");
@@ -66,19 +66,19 @@ export async function GET(request: Request): Promise<Response> {
         ? (tradeParam as TradeType)
         : "all";
 
-    const snapshot = await getStoreSnapshot(readCtx.orgId, {
+    const snapshot = await getStoreSnapshot(session.orgId, {
       bucket,
       status,
       trade,
       search: searchParam,
     });
 
-    return Response.json(
+    return jsonWithSession(
       {
         ...snapshot,
-        ...(readCtx.demo ? { demo: true } : {}),
-        ...(readCtx.readOnlyPreview ? { readOnlyPreview: true } : {}),
+        ...(session.demo ? { demo: true } : {}),
       },
+      session,
       { status: 200 }
     );
   } catch (err) {
@@ -91,12 +91,9 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  let identity;
-  let demo = false;
+  let session;
   try {
-    const auth = await authenticateWriteRequest(request);
-    identity = auth.identity;
-    demo = auth.demo;
+    session = await resolveSessionRequest(request);
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     throw err;
@@ -106,8 +103,9 @@ export async function POST(request: Request): Promise<Response> {
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
-    return Response.json(
+    return jsonWithSession(
       { error: "Invalid JSON request body." },
+      session,
       { status: 400 }
     );
   }
@@ -127,17 +125,19 @@ export async function POST(request: Request): Promise<Response> {
     typeof body.recordType === "string" ? body.recordType : "invoice";
 
   if (!customerName || !contactName || !jobTitle) {
-    return Response.json(
+    return jsonWithSession(
       {
         error: "customerName, contactName, and jobTitle are required fields.",
       },
+      session,
       { status: 400 }
     );
   }
 
   if (!VALID_TRADES.has(tradeRaw)) {
-    return Response.json(
+    return jsonWithSession(
       { error: "trade must be one of roofing, hvac, plumbing, electrical." },
+      session,
       { status: 400 }
     );
   }
@@ -158,8 +158,9 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   if (amountCents <= 0) {
-    return Response.json(
+    return jsonWithSession(
       { error: "amountDollars or amountCents must be a positive number." },
+      session,
       { status: 400 }
     );
   }
@@ -172,8 +173,9 @@ export async function POST(request: Request): Promise<Response> {
         : 15;
 
   if (!Number.isFinite(daysAgingNum) || daysAgingNum < 1) {
-    return Response.json(
+    return jsonWithSession(
       { error: "daysAging must be at least 1." },
+      session,
       { status: 400 }
     );
   }
@@ -184,8 +186,8 @@ export async function POST(request: Request): Promise<Response> {
       : undefined;
 
   const { record, receipt, operationReceipt } = await addInvoice({
-    orgId: identity.orgId,
-    tenantId: identity.tenantId,
+    orgId: session.orgId,
+    tenantId: session.tenantId,
     customerName,
     contactName,
     contactEmail: contactEmail || "billing@customer.example.com",
@@ -196,33 +198,28 @@ export async function POST(request: Request): Promise<Response> {
     daysAging: Math.round(daysAgingNum),
     recordType: (recordTypeRaw === "estimate" ? "estimate" : "invoice") as RecordType,
     bucket: explicitBucket,
-    actor:
-      typeof body.actor === "string"
-        ? body.actor
-        : identity.email ?? identity.userId,
+    actor: typeof body.actor === "string" ? body.actor : session.actor,
   });
 
-  const snapshot = await getStoreSnapshot(identity.orgId);
-  return Response.json(
+  const snapshot = await getStoreSnapshot(session.orgId);
+  return jsonWithSession(
     {
       ok: true,
-      ...(demo ? { demo: true } : {}),
+      ...(session.demo ? { demo: true } : {}),
       record,
       receipt,
       operationReceipt,
       snapshot,
     },
+    session,
     { status: 201 }
   );
 }
 
 export async function PATCH(request: Request): Promise<Response> {
-  let identity;
-  let demo = false;
+  let session;
   try {
-    const auth = await authenticateWriteRequest(request);
-    identity = auth.identity;
-    demo = auth.demo;
+    session = await resolveSessionRequest(request);
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     throw err;
@@ -232,23 +229,25 @@ export async function PATCH(request: Request): Promise<Response> {
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
-    return Response.json(
+    return jsonWithSession(
       { error: "Invalid JSON request body." },
+      session,
       { status: 400 }
     );
   }
 
   const action = typeof body.action === "string" ? body.action : "";
-  const orgId = identity.orgId;
-  const tenantId = identity.tenantId;
-  const actorDefault = identity.email ?? identity.userId;
+  const orgId = session.orgId;
+  const tenantId = session.tenantId;
+  const actorDefault = session.actor;
 
   try {
     if (action === "draft_nudge") {
       const invoiceId = typeof body.invoiceId === "string" ? body.invoiceId : "";
       if (!invoiceId) {
-        return Response.json(
+        return jsonWithSession(
           { error: "invoiceId is required for draft_nudge." },
+          session,
           { status: 400 }
         );
       }
@@ -272,16 +271,18 @@ export async function PATCH(request: Request): Promise<Response> {
         tone,
         customNote,
         actor,
+        authHeaders: session.authHeaders,
       });
 
-      return Response.json(
+      return jsonWithSession(
         {
           ok: true,
-          ...(demo ? { demo: true } : {}),
+          ...(session.demo ? { demo: true } : {}),
           action,
           ...result,
           snapshot: await getStoreSnapshot(orgId),
         },
+        session,
         { status: 200 }
       );
     }
@@ -289,8 +290,9 @@ export async function PATCH(request: Request): Promise<Response> {
     if (action === "edit_nudge") {
       const nudgeId = typeof body.nudgeId === "string" ? body.nudgeId : "";
       if (!nudgeId) {
-        return Response.json(
+        return jsonWithSession(
           { error: "nudgeId is required for edit_nudge." },
+          session,
           { status: 400 }
         );
       }
@@ -308,14 +310,15 @@ export async function PATCH(request: Request): Promise<Response> {
         actor: typeof body.actor === "string" ? body.actor : actorDefault,
       });
 
-      return Response.json(
+      return jsonWithSession(
         {
           ok: true,
-          ...(demo ? { demo: true } : {}),
+          ...(session.demo ? { demo: true } : {}),
           action,
           ...result,
           snapshot: await getStoreSnapshot(orgId),
         },
+        session,
         { status: 200 }
       );
     }
@@ -323,31 +326,41 @@ export async function PATCH(request: Request): Promise<Response> {
     if (action === "approve_nudge") {
       const nudgeId = typeof body.nudgeId === "string" ? body.nudgeId : "";
       if (!nudgeId) {
-        return Response.json(
+        return jsonWithSession(
           { error: "nudgeId is required for approve_nudge." },
+          session,
           { status: 400 }
         );
       }
+      const editedPayload =
+        body.editedPayload &&
+        typeof body.editedPayload === "object" &&
+        !Array.isArray(body.editedPayload)
+          ? (body.editedPayload as Record<string, unknown>)
+          : undefined;
       const result = await approveAndDispatchNudge({
         orgId,
         nudgeId,
         approver: typeof body.approver === "string" ? body.approver : actorDefault,
         rationale:
           typeof body.rationale === "string" ? body.rationale : undefined,
+        editedPayload,
         editedSubject:
           typeof body.editedSubject === "string" ? body.editedSubject : undefined,
         editedBody:
           typeof body.editedBody === "string" ? body.editedBody : undefined,
+        authHeaders: session.authHeaders,
       });
 
-      return Response.json(
+      return jsonWithSession(
         {
           ok: true,
-          ...(demo ? { demo: true } : {}),
+          ...(session.demo ? { demo: true } : {}),
           action,
           ...result,
           snapshot: await getStoreSnapshot(orgId),
         },
+        session,
         { status: 200 }
       );
     }
@@ -355,8 +368,9 @@ export async function PATCH(request: Request): Promise<Response> {
     if (action === "reject_nudge") {
       const nudgeId = typeof body.nudgeId === "string" ? body.nudgeId : "";
       if (!nudgeId) {
-        return Response.json(
+        return jsonWithSession(
           { error: "nudgeId is required for reject_nudge." },
+          session,
           { status: 400 }
         );
       }
@@ -365,16 +379,18 @@ export async function PATCH(request: Request): Promise<Response> {
         nudgeId,
         reason: typeof body.reason === "string" ? body.reason : undefined,
         approver: typeof body.approver === "string" ? body.approver : actorDefault,
+        authHeaders: session.authHeaders,
       });
 
-      return Response.json(
+      return jsonWithSession(
         {
           ok: true,
-          ...(demo ? { demo: true } : {}),
+          ...(session.demo ? { demo: true } : {}),
           action,
           ...result,
           snapshot: await getStoreSnapshot(orgId),
         },
+        session,
         { status: 200 }
       );
     }
@@ -382,8 +398,9 @@ export async function PATCH(request: Request): Promise<Response> {
     if (action === "mark_paid") {
       const invoiceId = typeof body.invoiceId === "string" ? body.invoiceId : "";
       if (!invoiceId) {
-        return Response.json(
+        return jsonWithSession(
           { error: "invoiceId is required for mark_paid." },
+          session,
           { status: 400 }
         );
       }
@@ -404,28 +421,30 @@ export async function PATCH(request: Request): Promise<Response> {
         actor: typeof body.actor === "string" ? body.actor : actorDefault,
       });
 
-      return Response.json(
+      return jsonWithSession(
         {
           ok: true,
-          ...(demo ? { demo: true } : {}),
+          ...(session.demo ? { demo: true } : {}),
           action,
           ...result,
           snapshot: await getStoreSnapshot(orgId),
         },
+        session,
         { status: 200 }
       );
     }
 
-    return Response.json(
+    return jsonWithSession(
       {
         error:
           "Unsupported action. Expected one of: draft_nudge, edit_nudge, approve_nudge, reject_nudge, mark_paid.",
       },
+      session,
       { status: 400 }
     );
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Unable to process request.";
-    return Response.json({ error: message }, { status: 404 });
+    return jsonWithSession({ error: message }, session, { status: 404 });
   }
 }

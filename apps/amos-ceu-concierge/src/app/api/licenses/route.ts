@@ -1,27 +1,65 @@
 import {
-  addLicense,
-  decideApproval,
-  getDashboardState,
-  logCompletedCredit,
-  queueReminderApproval,
+  AmosAuthError,
+  jsonWithSession,
+  resolveRequestSession,
+} from "../../../lib/amos.ts";
+import {
+  addLicenseForOrg,
+  getDashboardStateForOrg,
+  logCompletedCreditForOrg,
+  queueReminderApprovalForOrg,
+  resolveReminderApprovalForOrg,
 } from "../../../lib/store.ts";
-import type { CreateLicenseInput, LogCreditInput } from "../../../lib/types.ts";
+import type {
+  CreateLicenseInput,
+  LogCreditInput,
+} from "../../../lib/types.ts";
 
-export async function GET(request: Request) {
-  const url = new URL(request.url);
-  const profession = url.searchParams.get("profession") ?? undefined;
-  const status = url.searchParams.get("status") ?? undefined;
+export async function GET(
+  request: Request = new Request("http://localhost:3000/api/licenses")
+): Promise<Response> {
+  try {
+    const session = await resolveRequestSession(request);
+    const url = new URL(request.url);
+    const profession = url.searchParams.get("profession") ?? undefined;
+    const status = url.searchParams.get("status") ?? undefined;
 
-  const state = getDashboardState({ profession, status });
-  return Response.json({
-    ok: true,
-    ...state,
-  });
+    const state = await getDashboardStateForOrg(session.orgId, {
+      profession,
+      status,
+    });
+
+    return jsonWithSession(
+      {
+        ok: true,
+        orgId: session.orgId,
+        ...state,
+      },
+      session
+    );
+  } catch (err) {
+    if (err instanceof AmosAuthError) {
+      return err.toResponse();
+    }
+    throw err;
+  }
 }
 
-export async function POST(request: Request) {
+export async function POST(request: Request): Promise<Response> {
   try {
-    const body = (await request.json()) as Partial<CreateLicenseInput>;
+    const session = await resolveRequestSession(request);
+
+    let body: Partial<CreateLicenseInput>;
+    try {
+      body = (await request.json()) as Partial<CreateLicenseInput>;
+    } catch {
+      return jsonWithSession(
+        { ok: false, error: "Invalid JSON payload" },
+        session,
+        { status: 400 }
+      );
+    }
+
     if (
       !body.holderName?.trim() ||
       !body.holderEmail?.trim() ||
@@ -34,25 +72,37 @@ export async function POST(request: Request) {
       !body.requiredTotalHours ||
       Number(body.requiredTotalHours) <= 0
     ) {
-      return Response.json(
+      return jsonWithSession(
         {
           ok: false,
           error:
             "Missing required fields: holderName, holderEmail, profession, credentialTitle, state, boardName, licenseNumber, expirationDate, and positive requiredTotalHours are required.",
         },
+        session,
         { status: 400 }
       );
     }
 
-    const result = addLicense(body as CreateLicenseInput, "Human Operator");
-    return Response.json(
+    const result = await addLicenseForOrg(
+      session.orgId,
+      body as CreateLicenseInput,
+      session.actor
+    );
+
+    return jsonWithSession(
       {
         ok: true,
+        orgId: session.orgId,
         ...result,
+        operationReceipt: result.receipt,
       },
+      session,
       { status: 201 }
     );
   } catch (err) {
+    if (err instanceof AmosAuthError) {
+      return err.toResponse();
+    }
     return Response.json(
       {
         ok: false,
@@ -64,76 +114,181 @@ export async function POST(request: Request) {
 }
 
 interface PatchPayload {
-  action?: "log_credit" | "approve_reminder" | "reject_reminder" | "queue_reminder";
+  action?:
+    | "log_credit"
+    | "approve_reminder"
+    | "reject_reminder"
+    | "queue_reminder";
   licenseId?: string;
   approvalId?: string;
   decidedBy?: string;
+  rationale?: string;
+  editedPayload?: Record<string, unknown>;
   credit?: LogCreditInput;
 }
 
-export async function PATCH(request: Request) {
+export async function PATCH(request: Request): Promise<Response> {
   try {
-    const body = (await request.json()) as PatchPayload;
+    const session = await resolveRequestSession(request);
 
-    if (body.action === "log_credit") {
-      if (!body.licenseId || !body.credit?.title || !body.credit?.provider || !body.credit?.hours) {
-        return Response.json(
-          {
-            ok: false,
-            error: "licenseId and credit { title, provider, hours } are required for log_credit.",
-          },
-          { status: 400 }
-        );
-      }
-      const updated = logCompletedCredit(body.licenseId, body.credit, "Human Operator");
-      if (!updated) {
-        return Response.json({ ok: false, error: "License not found." }, { status: 404 });
-      }
-      return Response.json({ ok: true, ...updated });
+    let body: PatchPayload;
+    try {
+      body = (await request.json()) as PatchPayload;
+    } catch {
+      return jsonWithSession(
+        { ok: false, error: "Invalid PATCH payload" },
+        session,
+        { status: 400 }
+      );
     }
 
-    if (body.action === "approve_reminder" || body.action === "reject_reminder") {
-      if (!body.approvalId) {
-        return Response.json(
-          { ok: false, error: "approvalId is required." },
+    if (body.action === "log_credit") {
+      if (
+        !body.licenseId ||
+        !body.credit?.title ||
+        !body.credit?.provider ||
+        !body.credit?.hours
+      ) {
+        return jsonWithSession(
+          {
+            ok: false,
+            error:
+              "licenseId and credit { title, provider, hours } are required for log_credit.",
+          },
+          session,
           { status: 400 }
         );
       }
-      const decision = body.action === "approve_reminder" ? "approved_sent" : "rejected";
-      const result = decideApproval(
-        body.approvalId,
-        decision,
-        body.decidedBy || "Compliance Admin"
+      const updated = await logCompletedCreditForOrg(
+        session.orgId,
+        body.licenseId,
+        body.credit,
+        session.actor
       );
-      if (!result) {
-        return Response.json({ ok: false, error: "Approval item not found." }, { status: 404 });
+      if (!updated) {
+        return jsonWithSession(
+          { ok: false, error: "License not found." },
+          session,
+          { status: 404 }
+        );
       }
-      return Response.json({ ok: true, ...result });
+      return jsonWithSession(
+        {
+          ok: true,
+          orgId: session.orgId,
+          ...updated,
+          operationReceipt: updated.receipt,
+        },
+        session
+      );
+    }
+
+    if (
+      body.action === "approve_reminder" ||
+      body.action === "reject_reminder"
+    ) {
+      if (!body.approvalId) {
+        return jsonWithSession(
+          { ok: false, error: "approvalId is required." },
+          session,
+          { status: 400 }
+        );
+      }
+      const decision =
+        body.action === "approve_reminder" ? "approved" : "denied";
+      const result = await resolveReminderApprovalForOrg(
+        session.orgId,
+        {
+          id: body.approvalId,
+          decision,
+          actor: body.decidedBy?.trim() || session.actor,
+          rationale: body.rationale ?? "",
+          editedPayload:
+            body.editedPayload &&
+            typeof body.editedPayload === "object" &&
+            !Array.isArray(body.editedPayload)
+              ? body.editedPayload
+              : undefined,
+        },
+        {
+          authHeaders: session.authHeaders,
+        }
+      );
+
+      if (!result.ok) {
+        return jsonWithSession(
+          { ok: false, error: result.error },
+          session,
+          { status: result.code }
+        );
+      }
+
+      return jsonWithSession(
+        {
+          ok: true,
+          orgId: session.orgId,
+          approval: result.approvalItem,
+          approvalRecord: result.resolved.approval,
+          summary: result.summary,
+          receipt: result.resolved.receipt,
+          operationReceipt: result.resolved.receipt,
+          feedbackSignal: result.resolved.feedbackSignal,
+          episode: result.resolved.episode,
+          wasEdited: result.resolved.wasEdited,
+        },
+        session
+      );
     }
 
     if (body.action === "queue_reminder") {
       if (!body.licenseId) {
-        return Response.json(
+        return jsonWithSession(
           { ok: false, error: "licenseId is required." },
+          session,
           { status: 400 }
         );
       }
-      const result = queueReminderApproval(body.licenseId, "AMOS Compliance Agent");
+      const result = await queueReminderApprovalForOrg(
+        session.orgId,
+        body.licenseId,
+        {
+          actor: session.actor,
+          tenantId: session.tenantId,
+          authHeaders: session.authHeaders,
+        }
+      );
       if (!result) {
-        return Response.json({ ok: false, error: "License not found." }, { status: 404 });
+        return jsonWithSession(
+          { ok: false, error: "License not found." },
+          session,
+          { status: 404 }
+        );
       }
-      return Response.json({ ok: true, ...result }, { status: 201 });
+      return jsonWithSession(
+        {
+          ok: true,
+          orgId: session.orgId,
+          ...result,
+          operationReceipt: result.receipt,
+        },
+        session,
+        { status: 201 }
+      );
     }
 
-    return Response.json(
+    return jsonWithSession(
       {
         ok: false,
         error:
           "Unsupported action. Expected one of: log_credit, approve_reminder, reject_reminder, queue_reminder.",
       },
+      session,
       { status: 400 }
     );
   } catch (err) {
+    if (err instanceof AmosAuthError) {
+      return err.toResponse();
+    }
     return Response.json(
       {
         ok: false,

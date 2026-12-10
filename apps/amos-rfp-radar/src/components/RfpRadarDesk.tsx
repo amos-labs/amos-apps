@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   DollarSign,
+  Edit3,
   ExternalLink,
   FileCheck2,
   FileSearch,
@@ -21,6 +22,7 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -136,11 +138,57 @@ export default function RfpRadarDesk({
   defaultDeadlineDate,
 }: Props) {
   const [workspace, setWorkspace] = useState<WorkspaceState>(initialState);
+  const [sessionMode, setSessionMode] = useState<"sandbox" | "authenticated">(
+    initialState.mode ?? "sandbox"
+  );
   const [activeTab, setActiveTab] = useState<"radar" | "approvals">("radar");
   const [selectedRfpId, setSelectedRfpId] = useState<string | null>(
     initialState.rfps[0]?.id ?? null
   );
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+
+  // Edit before Approve state for pending Go/No-Go briefs
+  const [editingBriefIds, setEditingBriefIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [briefEdits, setBriefEdits] = useState<
+    Record<
+      string,
+      {
+        recommendation: GoNoGoBrief["recommendation"];
+        executiveSummary: string;
+        proposedCaptureLead: string;
+        estimatedBidEffortHours: string;
+        winThemesText: string;
+      }
+    >
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/rfps", {
+      cache: "no-store",
+      credentials: "same-origin",
+    })
+      .then((res) =>
+        res.ok
+          ? (res.json() as Promise<WorkspaceState & { ok?: boolean }>)
+          : null
+      )
+      .then((data) => {
+        if (!active || !data || !data.rfps) return;
+        setWorkspace(data);
+        if (data.mode) {
+          setSessionMode(data.mode);
+        }
+      })
+      .catch(() => {
+        // SSR snapshot remains active if offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -247,12 +295,16 @@ export default function RfpRadarDesk({
     try {
       const res = await fetch("/api/rfps", {
         method: "PATCH",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
         throw new Error(data.error || "Action failed");
+      }
+      if (data.mode) {
+        setSessionMode(data.mode);
       }
       if (data.workspace) {
         setWorkspace(data.workspace);
@@ -287,6 +339,7 @@ export default function RfpRadarDesk({
     try {
       const res = await fetch("/api/rfps", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...formState,
@@ -297,6 +350,9 @@ export default function RfpRadarDesk({
       const data = await res.json();
       if (!res.ok || !data.ok) {
         throw new Error(data.error || "Failed to add solicitation");
+      }
+      if (data.mode) {
+        setSessionMode(data.mode);
       }
       setWorkspace(data.workspace);
       setSelectedRfpId(data.rfp.id);
@@ -351,6 +407,20 @@ export default function RfpRadarDesk({
                     <Sparkles className="h-3 w-3" />
                     Bid-Prep Desk
                   </span>
+                  {sessionMode === "sandbox" ? (
+                    <span
+                      data-testid="sandbox-session-pill"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-200"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                      Live Sandbox · Isolated Session
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                      <Lock className="h-3 w-3" />
+                      Authenticated RLS Workspace
+                    </span>
+                  )}
                   <span className="hidden md:inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
                     11 AMOS rfp_research MCP Tools Linked
@@ -1362,155 +1432,409 @@ export default function RfpRadarDesk({
                     </p>
                   </div>
                 ) : (
-                  pendingBriefs.map((brief: GoNoGoBrief) => (
-                    <div
-                      key={brief.id}
-                      className="rounded-xl border border-amber-500/30 bg-slate-900/90 p-5 shadow-lg space-y-4"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-[11px] text-indigo-300">
-                              {brief.id}
-                            </span>
-                            <span
-                              className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                brief.recommendation === "GO"
-                                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                                  : brief.recommendation === "CONDITIONAL_GO"
-                                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                                    : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                  pendingBriefs.map((brief: GoNoGoBrief) => {
+                    const isEditing = Boolean(editingBriefIds[brief.id]);
+                    const editState = briefEdits[brief.id] ?? {
+                      recommendation: brief.recommendation,
+                      executiveSummary: brief.executiveSummary,
+                      proposedCaptureLead: brief.proposedCaptureLead,
+                      estimatedBidEffortHours: String(
+                        brief.estimatedBidEffortHours
+                      ),
+                      winThemesText: brief.winThemes.join("\n"),
+                    };
+                    const parsedWinThemes = editState.winThemesText
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean);
+                    const parsedHours =
+                      Number(editState.estimatedBidEffortHours) ||
+                      brief.estimatedBidEffortHours;
+                    const isModified =
+                      editState.recommendation !== brief.recommendation ||
+                      editState.executiveSummary.trim() !==
+                        brief.executiveSummary.trim() ||
+                      editState.proposedCaptureLead.trim() !==
+                        brief.proposedCaptureLead.trim() ||
+                      parsedHours !== brief.estimatedBidEffortHours ||
+                      parsedWinThemes.join("|") !== brief.winThemes.join("|");
+
+                    return (
+                      <div
+                        key={brief.id}
+                        className="rounded-xl border border-amber-500/30 bg-slate-900/90 p-5 shadow-lg space-y-4"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-[11px] text-indigo-300">
+                                {brief.id}
+                              </span>
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  editState.recommendation === "GO"
+                                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                                    : editState.recommendation ===
+                                        "CONDITIONAL_GO"
+                                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                                      : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                                }`}
+                              >
+                                AI Rec:{" "}
+                                {editState.recommendation.replace("_", " ")}
+                              </span>
+                              <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                                pending_approval
+                              </span>
+                              {isModified && (
+                                <span className="rounded border border-indigo-500/40 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-200">
+                                  Edited
+                                </span>
+                              )}
+                            </div>
+                            <h4 className="mt-1.5 text-base font-semibold text-white">
+                              {brief.rfpTitle}
+                            </h4>
+                            <p className="text-xs text-slate-400">
+                              {brief.agency} · {brief.noticeId}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-col items-end gap-1.5">
+                            <div className="text-right">
+                              <p className="text-base font-bold text-white">
+                                {formatCurrency(brief.estimatedValueUsd)}
+                              </p>
+                              <p className="text-xs text-emerald-400 font-medium">
+                                Fit {brief.fitScore}/100 · {parsedHours}h est.
+                                bid effort
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextOpen = !editingBriefIds[brief.id];
+                                setEditingBriefIds((prev) => ({
+                                  ...prev,
+                                  [brief.id]: nextOpen,
+                                }));
+                                if (nextOpen && !briefEdits[brief.id]) {
+                                  setBriefEdits((prev) => ({
+                                    ...prev,
+                                    [brief.id]: editState,
+                                  }));
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                                isEditing
+                                  ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-200"
+                                  : "border-slate-700 bg-slate-950 text-slate-300 hover:border-indigo-500/40 hover:text-indigo-200"
                               }`}
                             >
-                              AI Rec: {brief.recommendation.replace("_", " ")}
-                            </span>
-                            <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                              pending_approval
-                            </span>
+                              <Edit3 className="h-3 w-3" />
+                              {isEditing
+                                ? "Done Editing"
+                                : "Edit before Approve"}
+                            </button>
                           </div>
-                          <h4 className="mt-1.5 text-base font-semibold text-white">
-                            {brief.rfpTitle}
-                          </h4>
-                          <p className="text-xs text-slate-400">
-                            {brief.agency} · {brief.noticeId}
-                          </p>
                         </div>
 
-                        <div className="text-right">
-                          <p className="text-base font-bold text-white">
-                            {formatCurrency(brief.estimatedValueUsd)}
-                          </p>
-                          <p className="text-xs text-emerald-400 font-medium">
-                            Fit {brief.fitScore}/100 ·{" "}
-                            {brief.estimatedBidEffortHours}h est. bid effort
-                          </p>
+                        {isEditing ? (
+                          <div className="space-y-3 rounded-xl border border-indigo-500/35 bg-slate-950/80 p-3.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
+                                Edit Go/No-Go Brief (Preference Pair Recorded on
+                                Approve)
+                              </span>
+                              {isModified && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBriefEdits((prev) => ({
+                                      ...prev,
+                                      [brief.id]: {
+                                        recommendation: brief.recommendation,
+                                        executiveSummary:
+                                          brief.initialExecutiveSummary ??
+                                          brief.executiveSummary,
+                                        proposedCaptureLead:
+                                          brief.proposedCaptureLead,
+                                        estimatedBidEffortHours: String(
+                                          brief.estimatedBidEffortHours
+                                        ),
+                                        winThemesText:
+                                          brief.winThemes.join("\n"),
+                                      },
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  Reset to AI Draft
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div>
+                                <label className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+                                  Recommendation
+                                </label>
+                                <select
+                                  aria-label={`Recommendation for ${brief.id}`}
+                                  value={editState.recommendation}
+                                  onChange={(e) =>
+                                    setBriefEdits((prev) => ({
+                                      ...prev,
+                                      [brief.id]: {
+                                        ...editState,
+                                        recommendation: e.target
+                                          .value as GoNoGoBrief["recommendation"],
+                                      },
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                >
+                                  <option value="GO">GO</option>
+                                  <option value="CONDITIONAL_GO">
+                                    CONDITIONAL GO
+                                  </option>
+                                  <option value="NO_GO">NO GO</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+                                  Capture Lead
+                                </label>
+                                <input
+                                  type="text"
+                                  aria-label={`Capture lead for ${brief.id}`}
+                                  value={editState.proposedCaptureLead}
+                                  onChange={(e) =>
+                                    setBriefEdits((prev) => ({
+                                      ...prev,
+                                      [brief.id]: {
+                                        ...editState,
+                                        proposedCaptureLead: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+                                  Bid Effort (Hours)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  aria-label={`Bid effort hours for ${brief.id}`}
+                                  value={editState.estimatedBidEffortHours}
+                                  onChange={(e) =>
+                                    setBriefEdits((prev) => ({
+                                      ...prev,
+                                      [brief.id]: {
+                                        ...editState,
+                                        estimatedBidEffortHours: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+                                Executive Summary
+                              </label>
+                              <textarea
+                                rows={3}
+                                aria-label={`Executive summary for ${brief.id}`}
+                                value={editState.executiveSummary}
+                                onChange={(e) =>
+                                  setBriefEdits((prev) => ({
+                                    ...prev,
+                                    [brief.id]: {
+                                      ...editState,
+                                      executiveSummary: e.target.value,
+                                    },
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2.5 text-xs leading-relaxed text-slate-100 focus:border-indigo-500 focus:outline-none"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+                                Win Themes (one per line)
+                              </label>
+                              <textarea
+                                rows={3}
+                                aria-label={`Win themes for ${brief.id}`}
+                                value={editState.winThemesText}
+                                onChange={(e) =>
+                                  setBriefEdits((prev) => ({
+                                    ...prev,
+                                    [brief.id]: {
+                                      ...editState,
+                                      winThemesText: e.target.value,
+                                    },
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2.5 text-xs leading-relaxed text-slate-100 focus:border-indigo-500 focus:outline-none"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <p className="text-xs text-slate-200 leading-relaxed bg-slate-950/70 rounded-lg border border-slate-800 p-3">
+                              {editState.executiveSummary}
+                            </p>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                                <h5 className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 mb-1.5">
+                                  Win Themes
+                                </h5>
+                                <ul className="space-y-1">
+                                  {(parsedWinThemes.length > 0
+                                    ? parsedWinThemes
+                                    : brief.winThemes
+                                  ).map((wt, i) => (
+                                    <li
+                                      key={i}
+                                      className="text-xs text-slate-300"
+                                    >
+                                      • {wt}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                                <h5 className="text-[11px] font-semibold uppercase tracking-wider text-amber-400 mb-1.5">
+                                  Compliance &amp; Bid Risks
+                                </h5>
+                                <ul className="space-y-1">
+                                  {brief.complianceRisks.map((cr, i) => (
+                                    <li
+                                      key={i}
+                                      className="text-xs text-slate-300"
+                                    >
+                                      • {cr}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            </div>
+                          </>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span>
+                            Proposed Capture Lead:{" "}
+                            <strong className="text-slate-200">
+                              {editState.proposedCaptureLead}
+                            </strong>
+                          </span>
+                          <span>
+                            Compiled by <code>{brief.createdBy}</code> ·{" "}
+                            {formatShortTime(brief.createdAt)}
+                          </span>
                         </div>
-                      </div>
 
-                      <p className="text-xs text-slate-200 leading-relaxed bg-slate-950/70 rounded-lg border border-slate-800 p-3">
-                        {brief.executiveSummary}
-                      </p>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-                          <h5 className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 mb-1.5">
-                            Win Themes
-                          </h5>
-                          <ul className="space-y-1">
-                            {brief.winThemes.map((wt, i) => (
-                              <li key={i} className="text-xs text-slate-300">
-                                • {wt}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-                          <h5 className="text-[11px] font-semibold uppercase tracking-wider text-amber-400 mb-1.5">
-                            Compliance &amp; Bid Risks
-                          </h5>
-                          <ul className="space-y-1">
-                            {brief.complianceRisks.map((cr, i) => (
-                              <li key={i} className="text-xs text-slate-300">
-                                • {cr}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                        <span>
-                          Proposed Capture Lead:{" "}
-                          <strong className="text-slate-200">
-                            {brief.proposedCaptureLead}
-                          </strong>
-                        </span>
-                        <span>
-                          Compiled by <code>{brief.createdBy}</code> ·{" "}
-                          {formatShortTime(brief.createdAt)}
-                        </span>
-                      </div>
-
-                      {/* Principal Decision Controls */}
-                      <div className="border-t border-slate-800 pt-3.5 space-y-2.5">
-                        <input
-                          type="text"
-                          value={decisionNotes[brief.id] ?? ""}
-                          onChange={(e) =>
-                            setDecisionNotes((prev) => ({
-                              ...prev,
-                              [brief.id]: e.target.value,
-                            }))
-                          }
-                          placeholder="Optional principal authorization note (recorded in immutable receipt)..."
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-                        />
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              runPatchAction(
-                                {
-                                  action: "archive_brief",
-                                  briefId: brief.id,
-                                  decidedBy: "Managing Principal",
-                                  decisionNote: decisionNotes[brief.id] || "",
-                                },
-                                `archive-${brief.id}`,
-                                "Archived as No-Go (Receipt Emitted)"
-                              )
+                        {/* Principal Decision Controls */}
+                        <div className="border-t border-slate-800 pt-3.5 space-y-2.5">
+                          <input
+                            type="text"
+                            value={decisionNotes[brief.id] ?? ""}
+                            onChange={(e) =>
+                              setDecisionNotes((prev) => ({
+                                ...prev,
+                                [brief.id]: e.target.value,
+                              }))
                             }
-                            disabled={busyKey === `archive-${brief.id}`}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 transition"
-                          >
-                            <XCircle className="h-4 w-4" />
-                            No-Go Archive
-                          </button>
+                            placeholder="Optional principal authorization note (recorded in OperationReceipt v2)..."
+                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                          />
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                runPatchAction(
+                                  {
+                                    action: "archive_brief",
+                                    briefId: brief.id,
+                                    decidedBy: "Managing Principal",
+                                    decisionNote:
+                                      decisionNotes[brief.id] || "",
+                                  },
+                                  `archive-${brief.id}`,
+                                  "Archived as No-Go (OperationReceipt v2 Emitted)"
+                                )
+                              }
+                              disabled={busyKey === `archive-${brief.id}`}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 transition"
+                            >
+                              <XCircle className="h-4 w-4" />
+                              No-Go Archive
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              runPatchAction(
-                                {
-                                  action: "approve_brief",
-                                  briefId: brief.id,
-                                  decidedBy: "Managing Principal",
-                                  decisionNote: decisionNotes[brief.id] || "",
-                                },
-                                `approve-${brief.id}`,
-                                "Bid Dispatch Approved (Receipt Emitted)"
-                              )
-                            }
-                            disabled={busyKey === `approve-${brief.id}`}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-emerald-600/30 hover:bg-emerald-500 disabled:opacity-50 transition"
-                          >
-                            <CheckCircle2 className="h-4 w-4" />
-                            Approve Bid Dispatch
-                          </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await runPatchAction(
+                                  {
+                                    action: "approve_brief",
+                                    briefId: brief.id,
+                                    decidedBy: "Managing Principal",
+                                    decisionNote:
+                                      decisionNotes[brief.id] || "",
+                                    ...(isModified
+                                      ? {
+                                          editedPayload: {
+                                            recommendation:
+                                              editState.recommendation,
+                                            executiveSummary:
+                                              editState.executiveSummary.trim(),
+                                            proposedCaptureLead:
+                                              editState.proposedCaptureLead.trim(),
+                                            estimatedBidEffortHours:
+                                              parsedHours,
+                                            winThemes:
+                                              parsedWinThemes.length > 0
+                                                ? parsedWinThemes
+                                                : brief.winThemes,
+                                          },
+                                        }
+                                      : {}),
+                                  },
+                                  `approve-${brief.id}`,
+                                  isModified
+                                    ? "Edited Brief Approved & Dispatched (OperationReceipt v2)"
+                                    : "Bid Dispatch Approved (OperationReceipt v2)"
+                                );
+                                if (res?.ok) {
+                                  setEditingBriefIds((prev) => ({
+                                    ...prev,
+                                    [brief.id]: false,
+                                  }));
+                                }
+                              }}
+                              disabled={busyKey === `approve-${brief.id}`}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-emerald-600/30 hover:bg-emerald-500 disabled:opacity-50 transition"
+                            >
+                              <CheckCircle2 className="h-4 w-4" />
+                              {isModified
+                                ? "Approve Edited Brief"
+                                : "Approve Bid Dispatch"}
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 

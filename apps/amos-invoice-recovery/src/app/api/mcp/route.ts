@@ -33,6 +33,7 @@ function getMcpHandler(): McpHandler {
     auth: {
       requireAuthForReads: false,
       defaultEntitlement: "app.access",
+      allowSandboxHeader: true,
     },
     tools: [
       {

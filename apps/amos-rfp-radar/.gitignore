@@ -13,6 +13,7 @@
 # misc
 .DS_Store
 *.pem
+.amos-dev-data
 
 # debug
 npm-debug.log*

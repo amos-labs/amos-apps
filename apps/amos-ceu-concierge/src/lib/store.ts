@@ -1,35 +1,52 @@
-import type {
-  ApprovalItem,
-  CompletedCredit,
-  ComplianceSummary,
-  CreateLicenseInput,
-  LicenseRecord,
-  LicenseStatus,
-  LicenseWithMetrics,
-  LogCreditInput,
-  MandatoryTopicRequirement,
-  Profession,
-  ReceiptLogEntry,
-  RenewalBinder,
-  TopicGap,
+import crypto from "node:crypto";
+import {
+  createApprovalRequest,
+  createOperationReceiptV2,
+  generateWithAmosQwen,
+  getApprovalRequest,
+  isSandboxOrgId,
+  listApprovalRequests,
+  listReceipts as sdkListReceipts,
+  persistAndEmitReceipt,
+  resolveApprovalRequest,
+  type ApprovalDecisionInput,
+  type ApprovalRequestRecord,
+  type ApprovalStatus,
+  type ForwardedAuthHeaders,
+  type OperationReceiptV2,
+  type ResolveApprovalResult,
+} from "@amos/app-sdk";
+import { APP_SLUG, DEMO_ORG_ID, ensureAppSchema, getDb } from "./amos.ts";
+import {
+  PROFESSIONS,
+  type ApprovalItem,
+  type ApprovalType,
+  type CompletedCredit,
+  type ComplianceSummary,
+  type CreateLicenseInput,
+  type LicenseRecord,
+  type LicenseStatus,
+  type LicenseWithMetrics,
+  type LogCreditInput,
+  type MandatoryTopicRequirement,
+  type Profession,
+  type RenewalBinder,
+  type TopicGap,
 } from "./types.ts";
-import { PROFESSIONS } from "./types.ts";
+
+const LICENSES_COLLECTION = "ceu_licenses";
+const META_COLLECTION = "ceu_meta";
 
 function dateOffsetIso(daysFromNow: number): string {
   const now = new Date();
   const target = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + daysFromNow)
+    Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate() + daysFromNow
+    )
   );
   return target.toISOString().slice(0, 10);
-}
-
-function makeReceiptHash(seed: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `rcpt_${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 function slugifyTopic(topic: string): string {
@@ -39,7 +56,7 @@ function slugifyTopic(topic: string): string {
     .replace(/(^-|-$)/g, "");
 }
 
-function createInitialLicenses(): LicenseRecord[] {
+export function createInitialLicenses(): LicenseRecord[] {
   return [
     {
       id: "lic-tx-rn-001",
@@ -55,19 +72,22 @@ function createInitialLicenses(): LicenseRecord[] {
       expirationDate: dateOffsetIso(28),
       requiredTotalHours: 20,
       renewalFeeUsd: 73,
-      latePenaltyNote: "$75 delinquent fee + immediate clinical shift suspension after lapse.",
+      latePenaltyNote:
+        "$75 delinquent fee + immediate clinical shift suspension after lapse.",
       mandatoryTopics: [
         {
           id: "tx-nursing-jurisprudence",
           topic: "Nursing Jurisprudence & Ethics",
           requiredHours: 2,
-          description: "Mandatory every 3rd renewal cycle under TX BON Rule 216.3.",
+          description:
+            "Mandatory every 3rd renewal cycle under TX BON Rule 216.3.",
         },
         {
           id: "tx-geriatric-care",
           topic: "Older Adult / Geriatric Care",
           requiredHours: 2,
-          description: "Required for nurses providing care to older adult populations.",
+          description:
+            "Required for nurses providing care to older adult populations.",
         },
         {
           id: "tx-human-trafficking",
@@ -126,7 +146,8 @@ function createInitialLicenses(): LicenseRecord[] {
       expirationDate: dateOffsetIso(44),
       requiredTotalHours: 80,
       renewalFeeUsd: 280,
-      latePenaltyNote: "$140 delinquency fee + prohibited from signing attest engagements.",
+      latePenaltyNote:
+        "$140 delinquency fee + prohibited from signing attest engagements.",
       mandatoryTopics: [
         {
           id: "ca-cpa-ethics",
@@ -138,13 +159,15 @@ function createInitialLicenses(): LicenseRecord[] {
           id: "ca-regulatory-review",
           topic: "CA Regulatory Review",
           requiredHours: 2,
-          description: "Board-approved CA Accountancy Act review required every 6 years.",
+          description:
+            "Board-approved CA Accountancy Act review required every 6 years.",
         },
         {
           id: "ca-technical-aa",
           topic: "Technical Accounting & Auditing",
           requiredHours: 24,
-          description: "Required for licensees performing attest and compilation services.",
+          description:
+            "Required for licensees performing attest and compilation services.",
         },
       ],
       credits: [
@@ -208,7 +231,8 @@ function createInitialLicenses(): LicenseRecord[] {
       expirationDate: dateOffsetIso(19),
       requiredTotalHours: 14,
       renewalFeeUsd: 72,
-      latePenaltyNote: "Involuntary inactive status + commission disbursement freeze.",
+      latePenaltyNote:
+        "Involuntary inactive status + commission disbursement freeze.",
       mandatoryTopics: [
         {
           id: "fl-core-law",
@@ -251,13 +275,15 @@ function createInitialLicenses(): LicenseRecord[] {
       expirationDate: dateOffsetIso(-5),
       requiredTotalHours: 4,
       renewalFeeUsd: 45,
-      latePenaltyNote: "1.5x late renewal fee + municipal permit pull block until reinstated.",
+      latePenaltyNote:
+        "1.5x late renewal fee + municipal permit pull block until reinstated.",
       mandatoryTopics: [
         {
           id: "tx-nec-code",
           topic: "NEC Code & Electrical Safety",
           requiredHours: 4,
-          description: "Annual 4-hour National Electrical Code, TX law & NFPA 70E safety.",
+          description:
+            "Annual 4-hour National Electrical Code, TX law & NFPA 70E safety.",
         },
       ],
       credits: [],
@@ -276,13 +302,15 @@ function createInitialLicenses(): LicenseRecord[] {
       expirationDate: dateOffsetIso(52),
       requiredTotalHours: 24,
       renewalFeeUsd: 215,
-      latePenaltyNote: "Double renewal fee + carrier appointment suspension within 30 days.",
+      latePenaltyNote:
+        "Double renewal fee + carrier appointment suspension within 30 days.",
       mandatoryTopics: [
         {
           id: "il-ins-ethics",
           topic: "Illinois Insurance Ethics (Classroom/Webinar)",
           requiredHours: 3,
-          description: "3 hours of classroom or interactive webinar ethics required by IDOI.",
+          description:
+            "3 hours of classroom or interactive webinar ethics required by IDOI.",
         },
       ],
       credits: [
@@ -324,7 +352,8 @@ function createInitialLicenses(): LicenseRecord[] {
       expirationDate: dateOffsetIso(112),
       requiredTotalHours: 30,
       renewalFeeUsd: 108,
-      latePenaltyNote: "Registration lapse suspends prescriptive authority and Medicaid billing.",
+      latePenaltyNote:
+        "Registration lapse suspends prescriptive authority and Medicaid billing.",
       mandatoryTopics: [
         {
           id: "ny-infection-control",
@@ -336,7 +365,8 @@ function createInitialLicenses(): LicenseRecord[] {
           id: "ny-controlled-substances",
           topic: "Pain Management & Controlled Substances",
           requiredHours: 3,
-          description: "Required for prescribers holding active DEA registration.",
+          description:
+            "Required for prescribers holding active DEA registration.",
         },
       ],
       credits: [
@@ -389,13 +419,15 @@ function createInitialLicenses(): LicenseRecord[] {
       expirationDate: dateOffsetIso(37),
       requiredTotalHours: 40,
       renewalFeeUsd: 82,
-      latePenaltyNote: "$100 late penalty + administrative compliance review by TSBPA.",
+      latePenaltyNote:
+        "$100 late penalty + administrative compliance review by TSBPA.",
       mandatoryTopics: [
         {
           id: "tx-cpa-ethics",
           topic: "TSBPA Board-Approved Ethics",
           requiredHours: 4,
-          description: "4-hour Texas-specific board-approved ethics course every 2 years.",
+          description:
+            "4-hour Texas-specific board-approved ethics course every 2 years.",
         },
       ],
       credits: [
@@ -415,7 +447,7 @@ function createInitialLicenses(): LicenseRecord[] {
   ];
 }
 
-function createInitialApprovals(): ApprovalItem[] {
+export function createInitialApprovalFixtures(): ApprovalItem[] {
   const nowIso = new Date().toISOString();
   return [
     {
@@ -424,9 +456,15 @@ function createInitialApprovals(): ApprovalItem[] {
       licenseId: "lic-tx-elec-004",
       recipientName: "Derrick Holloway",
       recipientEmail: "dholloway@apexgridindustrial.example",
-      subject: "[URGENT] TX Master Electrician License #TX-ME-419822 Lapsed — 4h NEC CEU Required",
+      subject:
+        "[URGENT] TX Master Electrician License #TX-ME-419822 Lapsed — 4h NEC CEU Required",
       bodyPreview:
         "Hi Derrick — Your TDLR Master Electrician license expired 5 days ago with 4.0 required NEC Code & Electrical Safety hours still missing. Complete a TDLR-approved 4h course today to lift municipal permit holds.",
+      initialSubject:
+        "[URGENT] TX Master Electrician License #TX-ME-419822 Lapsed — 4h NEC CEU Required",
+      initialBodyPreview:
+        "Hi Derrick — Your TDLR Master Electrician license expired 5 days ago with 4.0 required NEC Code & Electrical Safety hours still missing. Complete a TDLR-approved 4h course today to lift municipal permit holds.",
+      wasEdited: false,
       riskLevel: "high",
       status: "pending_approval",
       createdAt: nowIso,
@@ -439,9 +477,15 @@ function createInitialApprovals(): ApprovalItem[] {
       licenseId: "lic-fl-re-003",
       recipientName: "Sofia Delgado",
       recipientEmail: "sofia@coastalkeyrealty.example",
-      subject: "Action Needed (19 Days Left): Missing FL Core Law & Ethics CEUs for Broker #FL-BK-3391042",
+      subject:
+        "Action Needed (19 Days Left): Missing FL Core Law & Ethics CEUs for Broker #FL-BK-3391042",
       bodyPreview:
         "Hi Sofia — You have 8 of 14 FREC hours logged, but still need 3h Florida Core Law and 3h Ethics & Business Practices before renewal in 19 days. Reply with your PDF certificates to auto-verify your audit binder.",
+      initialSubject:
+        "Action Needed (19 Days Left): Missing FL Core Law & Ethics CEUs for Broker #FL-BK-3391042",
+      initialBodyPreview:
+        "Hi Sofia — You have 8 of 14 FREC hours logged, but still need 3h Florida Core Law and 3h Ethics & Business Practices before renewal in 19 days. Reply with your PDF certificates to auto-verify your audit binder.",
+      wasEdited: false,
       riskLevel: "medium",
       status: "pending_approval",
       createdAt: nowIso,
@@ -454,9 +498,15 @@ function createInitialApprovals(): ApprovalItem[] {
       licenseId: "lic-tx-rn-001",
       recipientName: "Elena Martinez, RN, BSN",
       recipientEmail: "elena.martinez@lonestarsurgery.example",
-      subject: "30-Day TX RN Renewal Checklist: 6.0 CE Hours Remaining (Incl. Jurisprudence & Trafficking)",
+      subject:
+        "30-Day TX RN Renewal Checklist: 6.0 CE Hours Remaining (Incl. Jurisprudence & Trafficking)",
       bodyPreview:
         "Hi Elena — Your TX BON RN license renews in 28 days. You have 14/20 hours verified. Remaining mandatory topics: 2h Nursing Jurisprudence & Ethics + 1h HHSC Human Trafficking Prevention (+ 3h general).",
+      initialSubject:
+        "30-Day TX RN Renewal Checklist: 6.0 CE Hours Remaining (Incl. Jurisprudence & Trafficking)",
+      initialBodyPreview:
+        "Hi Elena — Your TX BON RN license renews in 28 days. You have 14/20 hours verified. Remaining mandatory topics: 2h Nursing Jurisprudence & Ethics + 1h HHSC Human Trafficking Prevention (+ 3h general).",
+      wasEdited: false,
       riskLevel: "medium",
       status: "pending_approval",
       createdAt: nowIso,
@@ -466,94 +516,180 @@ function createInitialApprovals(): ApprovalItem[] {
   ];
 }
 
-function createInitialReceipts(): ReceiptLogEntry[] {
+function createSeedReceipts(orgId: string): OperationReceiptV2[] {
   const base = Date.now();
   return [
-    {
-      id: "rec-001",
-      timestamp: new Date(base - 1000 * 60 * 95).toISOString(),
+    createOperationReceiptV2({
+      receiptId: `rcpt_seed_audit_${orgId.slice(-8)}`,
+      orgId,
+      tenantId: orgId,
       actor: "AMOS Compliance Agent",
-      action: "DAILY_GAP_AUDIT",
-      target: "7 tracked licenses across 5 states",
-      receiptHash: makeReceiptHash("DAILY_GAP_AUDIT:7:5"),
-      details: "Recalculated total CE hours, mandatory specialty gaps, and 60-day expiration triggers.",
-    },
-    {
-      id: "rec-002",
-      timestamp: new Date(base - 1000 * 60 * 70).toISOString(),
-      actor: "AMOS Compliance Agent",
-      action: "DRAFT_REMINDER_QUEUED",
-      target: "Derrick Holloway (TX-ME-419822)",
-      receiptHash: makeReceiptHash("DRAFT_REMINDER_QUEUED:lic-tx-elec-004"),
-      details: "Queued high-priority lapse escalation notice for human approval (policy: no unapproved external emails).",
-    },
-    {
-      id: "rec-003",
-      timestamp: new Date(base - 1000 * 60 * 40).toISOString(),
+      operation: "compliance.daily_gap_audit",
+      intent: {
+        summary:
+          "Recalculated total CE hours, mandatory specialty gaps, and 60-day expiration triggers across 7 tracked licenses in 5 states.",
+        scope_classification: "data_modifying",
+      },
+      guardrails: ["MULTI_STATE_BOARD_RULES", "postgres_force_rls"],
+      validation: [
+        {
+          id: "gap_rules_evaluated",
+          status: "passed",
+          detail: "Evaluated 7 licenses across TX, CA, FL, IL, NY",
+        },
+      ],
+      inputs: { trackedLicenses: 7, states: 5 },
+      outputs: { auditReadyBinders: 2, expiringWithin60Days: 5 },
+      resultSummary: "Daily CEU gap audit completed",
+      metadata: { target: "7 tracked licenses across 5 states" },
+      createdAt: new Date(base - 1000 * 60 * 95).toISOString(),
+    }),
+    createOperationReceiptV2({
+      receiptId: `rcpt_seed_credit_${orgId.slice(-8)}`,
+      orgId,
+      tenantId: orgId,
       actor: "Verified Certificate Sync",
-      action: "CREDIT_VERIFIED",
-      target: "Marcus Chen, CPA (CA-CPA-134892)",
-      receiptHash: makeReceiptHash("CREDIT_VERIFIED:crd-204"),
-      details: "Verified 46.0 NASBA CPE hours (Cert #CALCPA-TAX-3319). Status transitioned to AUDIT_READY.",
-    },
-    {
-      id: "rec-004",
-      timestamp: new Date(base - 1000 * 60 * 15).toISOString(),
-      actor: "AMOS Compliance Agent",
-      action: "BINDER_PRECHECK_PASSED",
-      target: "Dr. Hannah Brooks, FNP-C (NY-NP-310944)",
-      receiptHash: makeReceiptHash("BINDER_PRECHECK_PASSED:lic-ny-np-006"),
-      details: "All 30.0 NYSED hours & mandatory Infection Control / Controlled Substances requirements satisfied.",
-    },
+      operation: "license.credit_verified",
+      intent: {
+        summary:
+          "Verified 46.0 NASBA CPE hours (Cert #CALCPA-TAX-3319) for Marcus Chen, CPA (CA-CPA-134892). Status transitioned to AUDIT_READY.",
+        scope_classification: "data_modifying",
+      },
+      guardrails: ["CERTIFICATE_LEDGER_INTEGRITY"],
+      validation: [
+        {
+          id: "certificate_verified",
+          status: "passed",
+          detail: "CALCPA-TAX-3319 · 46.0h NASBA",
+        },
+      ],
+      inputs: { licenseId: "lic-ca-cpa-002", certificateNumber: "CALCPA-TAX-3319" },
+      outputs: { completedHours: 80, auditReady: true },
+      resultSummary: "Marcus Chen, CPA transitioned to AUDIT_READY",
+      metadata: { target: "Marcus Chen, CPA (CA-CPA-134892)" },
+      createdAt: new Date(base - 1000 * 60 * 40).toISOString(),
+    }),
   ];
 }
 
-interface StoreState {
-  licenses: LicenseRecord[];
-  approvals: ApprovalItem[];
-  receipts: ReceiptLogEntry[];
+function shouldSeedDemoFixtures(orgId: string): boolean {
+  return isSandboxOrgId(orgId) || orgId === DEMO_ORG_ID;
 }
 
-const globalForStore = globalThis as unknown as {
-  __amosCeuConciergeStore?: StoreState;
-};
+export function approvalRecordToItem(
+  record: ApprovalRequestRecord
+): ApprovalItem {
+  const p = record.payload ?? {};
+  const initP = record.initial_payload ?? p;
+  const rawType = String(p.type ?? record.action_type);
+  const type: ApprovalType =
+    rawType === "escalation_notice" ||
+    rawType === "binder_submission_packet" ||
+    rawType === "renewal_reminder_email"
+      ? rawType
+      : "renewal_reminder_email";
 
-function getStore(): StoreState {
-  if (!globalForStore.__amosCeuConciergeStore) {
-    globalForStore.__amosCeuConciergeStore = {
-      licenses: createInitialLicenses(),
-      approvals: createInitialApprovals(),
-      receipts: createInitialReceipts(),
-    };
+  const riskRaw = String(p.riskLevel ?? "medium");
+  const riskLevel: "low" | "medium" | "high" =
+    riskRaw === "high" || riskRaw === "low" ? riskRaw : "medium";
+
+  const status =
+    record.status === "pending"
+      ? "pending_approval"
+      : record.status === "approved"
+        ? "approved_sent"
+        : "rejected";
+
+  return {
+    id: record.id,
+    type,
+    licenseId: String(record.target_ref ?? p.licenseId ?? ""),
+    recipientName: String(p.recipientName ?? "License Holder"),
+    recipientEmail: String(p.recipientEmail ?? "holder@practice.example"),
+    subject: String(p.subject ?? record.title),
+    bodyPreview: String(p.bodyPreview ?? record.summary),
+    initialSubject: String(initP.subject ?? record.title),
+    initialBodyPreview: String(initP.bodyPreview ?? record.summary),
+    wasEdited: record.was_edited,
+    citedProcedures: record.cited_procedures,
+    riskLevel,
+    status,
+    createdAt: record.created_at,
+    decidedAt: record.decision_at ?? undefined,
+    decidedBy: record.decision_actor ?? undefined,
+    rationale: String(p.rationale ?? record.summary),
+    decisionRationale: record.decision_rationale ?? undefined,
+    receiptId: record.receipt_id ?? undefined,
+  };
+}
+
+export async function ensureOrgSeeded(orgId: string): Promise<void> {
+  await ensureAppSchema();
+  if (!shouldSeedDemoFixtures(orgId)) {
+    return;
   }
-  return globalForStore.__amosCeuConciergeStore;
+
+  const db = getDb();
+  const alreadySeeded = await db.withOrg(orgId, async (ctx) => {
+    const marker = await ctx.getRecord<{ seeded: boolean }>(
+      META_COLLECTION,
+      "seed_v1"
+    );
+    if (marker?.seeded) {
+      return true;
+    }
+
+    for (const lic of createInitialLicenses()) {
+      await ctx.putRecord(LICENSES_COLLECTION, lic.id, lic);
+    }
+    await ctx.putRecord(META_COLLECTION, "seed_v1", {
+      seeded: true,
+      seededAt: new Date().toISOString(),
+    });
+    return false;
+  });
+
+  if (alreadySeeded) {
+    return;
+  }
+
+  for (const rcpt of createSeedReceipts(orgId)) {
+    await persistAndEmitReceipt(db, rcpt);
+  }
+
+  for (const item of createInitialApprovalFixtures()) {
+    await createApprovalRequest(db, {
+      id: item.id,
+      orgId,
+      tenantId: orgId,
+      appSlug: APP_SLUG,
+      title: item.subject,
+      summary: item.bodyPreview,
+      actionType: item.type,
+      scopeClassification: "relay_mutating",
+      requestedBy: "AMOS Compliance Agent",
+      targetRef: item.licenseId,
+      payload: {
+        licenseId: item.licenseId,
+        type: item.type,
+        recipientName: item.recipientName,
+        recipientEmail: item.recipientEmail,
+        subject: item.subject,
+        bodyPreview: item.bodyPreview,
+        riskLevel: item.riskLevel,
+        rationale: item.rationale,
+      },
+      guardrails: [
+        "STAFF_EMAIL_APPROVAL_GATE",
+        "no_unapproved_external_emails",
+      ],
+    });
+  }
 }
 
-export function resetStore(): void {
-  globalForStore.__amosCeuConciergeStore = {
-    licenses: createInitialLicenses(),
-    approvals: createInitialApprovals(),
-    receipts: createInitialReceipts(),
-  };
-}
-
-function appendReceipt(actor: string, action: string, target: string, details: string): ReceiptLogEntry {
-  const store = getStore();
-  const timestamp = new Date().toISOString();
-  const entry: ReceiptLogEntry = {
-    id: `rec-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    timestamp,
-    actor,
-    action,
-    target,
-    receiptHash: makeReceiptHash(`${timestamp}:${actor}:${action}:${target}:${details}`),
-    details,
-  };
-  store.receipts = [entry, ...store.receipts].slice(0, 60);
-  return entry;
-}
-
-export function computeLicenseMetrics(record: LicenseRecord): LicenseWithMetrics {
+export function computeLicenseMetrics(
+  record: LicenseRecord
+): LicenseWithMetrics {
   const completedTotalHours = Number(
     record.credits.reduce((acc, c) => acc + c.hours, 0).toFixed(2)
   );
@@ -579,7 +715,9 @@ export function computeLicenseMetrics(record: LicenseRecord): LicenseWithMetrics
       .reduce((acc, c) => acc + c.hours, 0);
 
     const completedHours = Number(matchedHours.toFixed(2));
-    const remainingHours = Number(Math.max(0, req.requiredHours - completedHours).toFixed(2));
+    const remainingHours = Number(
+      Math.max(0, req.requiredHours - completedHours).toFixed(2)
+    );
     return {
       id: req.id,
       topic: req.topic,
@@ -600,13 +738,19 @@ export function computeLicenseMetrics(record: LicenseRecord): LicenseWithMetrics
   );
 
   const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const todayUtc = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate()
+  );
   const expParts = record.expirationDate.split("-").map(Number);
   const expUtc =
     expParts.length === 3
       ? Date.UTC(expParts[0], expParts[1] - 1, expParts[2])
       : Date.parse(record.expirationDate);
-  const daysUntilExpiration = Math.round((expUtc - todayUtc) / (1000 * 60 * 60 * 24));
+  const daysUntilExpiration = Math.round(
+    (expUtc - todayUtc) / (1000 * 60 * 60 * 24)
+  );
 
   let status: LicenseStatus;
   if (daysUntilExpiration < 0) {
@@ -621,7 +765,10 @@ export function computeLicenseMetrics(record: LicenseRecord): LicenseWithMetrics
   let completionPercent =
     record.requiredTotalHours <= 0
       ? 100
-      : Math.min(100, Math.round((completedTotalHours / record.requiredTotalHours) * 100));
+      : Math.min(
+          100,
+          Math.round((completedTotalHours / record.requiredTotalHours) * 100)
+        );
   if (completionPercent === 100 && totalMandatoryGapHours > 0) {
     completionPercent = 95;
   }
@@ -660,18 +807,54 @@ export function computeSummary(
     compliantCount: licenses.filter((l) => l.status === "compliant").length,
     atRiskCount: licenses.filter((l) => l.status === "at_risk").length,
     overdueCount: licenses.filter((l) => l.status === "overdue").length,
-    pendingApprovals: approvals.filter((a) => a.status === "pending_approval").length,
+    pendingApprovals: approvals.filter((a) => a.status === "pending_approval")
+      .length,
     statesCovered: states.size,
   };
 }
 
-export function listLicenses(filters?: {
-  profession?: string;
-  status?: string;
-  expiringWithinDays?: number;
-}): LicenseWithMetrics[] {
-  const store = getStore();
-  let items = store.licenses.map(computeLicenseMetrics);
+/**
+ * Pure read-only preview snapshot for first SSR paint before a browser receives its
+ * isolated `amos_sandbox_sid` HttpOnly cookie (never mutates shared RAM).
+ */
+export function getStaticPreviewState(): {
+  licenses: LicenseWithMetrics[];
+  summary: ComplianceSummary;
+  approvals: ApprovalItem[];
+  receipts: OperationReceiptV2[];
+} {
+  const licenses = createInitialLicenses()
+    .map(computeLicenseMetrics)
+    .sort((a, b) => a.daysUntilExpiration - b.daysUntilExpiration);
+  const approvals = createInitialApprovalFixtures();
+  return {
+    licenses,
+    summary: computeSummary(licenses, approvals),
+    approvals,
+    receipts: createSeedReceipts("sandbox_ssr_preview"),
+  };
+}
+
+async function getAllLicenseRecordsForOrg(
+  orgId: string
+): Promise<LicenseRecord[]> {
+  await ensureOrgSeeded(orgId);
+  const db = getDb();
+  return db.withOrg(orgId, (ctx) =>
+    ctx.listRecords<LicenseRecord>(LICENSES_COLLECTION, { limit: 500 })
+  );
+}
+
+export async function listLicensesForOrg(
+  orgId: string,
+  filters?: {
+    profession?: string;
+    status?: string;
+    expiringWithinDays?: number;
+  }
+): Promise<LicenseWithMetrics[]> {
+  const records = await getAllLicenseRecordsForOrg(orgId);
+  let items = records.map(computeLicenseMetrics);
 
   if (filters?.profession && filters.profession !== "All") {
     items = items.filter(
@@ -681,38 +864,99 @@ export function listLicenses(filters?: {
   if (filters?.status && filters.status !== "all") {
     items = items.filter((l) => l.status === filters.status);
   }
-  if (typeof filters?.expiringWithinDays === "number" && !Number.isNaN(filters.expiringWithinDays)) {
-    items = items.filter((l) => l.daysUntilExpiration <= filters.expiringWithinDays!);
+  if (
+    typeof filters?.expiringWithinDays === "number" &&
+    !Number.isNaN(filters.expiringWithinDays)
+  ) {
+    items = items.filter(
+      (l) => l.daysUntilExpiration <= filters.expiringWithinDays!
+    );
   }
 
   return items.sort((a, b) => a.daysUntilExpiration - b.daysUntilExpiration);
 }
 
-export function getLicenseById(licenseId: string): LicenseWithMetrics | null {
-  const store = getStore();
-  const found = store.licenses.find((l) => l.id === licenseId);
+export async function getLicenseByIdForOrg(
+  orgId: string,
+  licenseId: string
+): Promise<LicenseWithMetrics | null> {
+  await ensureOrgSeeded(orgId);
+  const db = getDb();
+  const found = await db.withOrg(orgId, (ctx) =>
+    ctx.getRecord<LicenseRecord>(LICENSES_COLLECTION, licenseId)
+  );
   return found ? computeLicenseMetrics(found) : null;
 }
 
-export function getDashboardState(filters?: { profession?: string; status?: string }) {
-  const store = getStore();
-  const allLicenses = store.licenses
+export async function listApprovalRecordsForOrg(
+  orgId: string,
+  opts: { status?: ApprovalStatus; limit?: number } = {}
+): Promise<ApprovalRequestRecord[]> {
+  await ensureOrgSeeded(orgId);
+  return listApprovalRequests(getDb(), orgId, opts);
+}
+
+export async function listApprovalItemsForOrg(
+  orgId: string
+): Promise<ApprovalItem[]> {
+  const records = await listApprovalRecordsForOrg(orgId, { limit: 100 });
+  return records.map(approvalRecordToItem);
+}
+
+export async function listReceiptsForOrg(
+  orgId: string,
+  limit = 40
+): Promise<OperationReceiptV2[]> {
+  await ensureOrgSeeded(orgId);
+  return sdkListReceipts(getDb(), orgId, { limit });
+}
+
+export async function getDashboardStateForOrg(
+  orgId: string,
+  filters?: { profession?: string; status?: string }
+): Promise<{
+  licenses: LicenseWithMetrics[];
+  allLicensesCount: number;
+  summary: ComplianceSummary;
+  approvals: ApprovalItem[];
+  receipts: OperationReceiptV2[];
+}> {
+  const [rawRecords, approvalItems, receipts] = await Promise.all([
+    getAllLicenseRecordsForOrg(orgId),
+    listApprovalItemsForOrg(orgId),
+    listReceiptsForOrg(orgId, 40),
+  ]);
+
+  const allLicenses = rawRecords
     .map(computeLicenseMetrics)
     .sort((a, b) => a.daysUntilExpiration - b.daysUntilExpiration);
-  const filteredLicenses = listLicenses(filters);
-  const summary = computeSummary(allLicenses, store.approvals);
+
+  let filteredLicenses = allLicenses;
+  if (filters?.profession && filters.profession !== "All") {
+    filteredLicenses = filteredLicenses.filter(
+      (l) => l.profession.toLowerCase() === filters.profession!.toLowerCase()
+    );
+  }
+  if (filters?.status && filters.status !== "all") {
+    filteredLicenses = filteredLicenses.filter(
+      (l) => l.status === filters.status
+    );
+  }
 
   return {
     licenses: filteredLicenses,
     allLicensesCount: allLicenses.length,
-    summary,
-    approvals: store.approvals,
-    receipts: store.receipts,
+    summary: computeSummary(allLicenses, approvalItems),
+    approvals: approvalItems,
+    receipts,
   };
 }
 
-export function calculateCeGap(licenseId: string) {
-  const license = getLicenseById(licenseId);
+export async function calculateCeGapForOrg(
+  orgId: string,
+  licenseId: string
+) {
+  const license = await getLicenseByIdForOrg(orgId, licenseId);
   if (!license) return null;
 
   const missingTopics = license.topicGaps.filter((t) => !t.satisfied);
@@ -758,16 +1002,25 @@ export function calculateCeGap(licenseId: string) {
   };
 }
 
-export function addLicense(
+export async function addLicenseForOrg(
+  orgId: string,
   input: CreateLicenseInput,
   actor = "Human Operator"
-): { license: LicenseWithMetrics; summary: ComplianceSummary; receipt: ReceiptLogEntry } {
-  const store = getStore();
+): Promise<{
+  license: LicenseWithMetrics;
+  summary: ComplianceSummary;
+  receipt: OperationReceiptV2;
+}> {
+  await ensureOrgSeeded(orgId);
+  const db = getDb();
+
   const profession: Profession = PROFESSIONS.includes(input.profession)
     ? input.profession
     : "Nursing";
 
-  const mandatoryTopics: MandatoryTopicRequirement[] = (input.mandatoryTopics ?? [])
+  const mandatoryTopics: MandatoryTopicRequirement[] = (
+    input.mandatoryTopics ?? []
+  )
     .filter((t) => t.topic.trim().length > 0 && t.requiredHours > 0)
     .map((t) => ({
       id: `${input.state.toLowerCase()}-${slugifyTopic(t.topic)}`,
@@ -778,14 +1031,15 @@ export function addLicense(
         `Mandatory ${input.state.toUpperCase()} specialty/ethics CE requirement.`,
     }));
 
+  const stateCode = input.state.trim().toUpperCase().slice(0, 2);
   const newRecord: LicenseRecord = {
-    id: `lic-${input.state.toLowerCase()}-${Date.now().toString(36)}`,
+    id: `lic-${stateCode.toLowerCase()}-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`,
     holderName: input.holderName.trim(),
     holderEmail: input.holderEmail.trim(),
     organization: input.organization?.trim() || "Independent Practice",
     profession,
     credentialTitle: input.credentialTitle.trim(),
-    state: input.state.trim().toUpperCase().slice(0, 2),
+    state: stateCode,
     boardName: input.boardName.trim(),
     licenseNumber: input.licenseNumber.trim().toUpperCase(),
     cycleStartDate: dateOffsetIso(-365),
@@ -799,31 +1053,76 @@ export function addLicense(
       "Late renewal fees and temporary license suspension apply after expiration date.",
   };
 
-  store.licenses = [newRecord, ...store.licenses];
-  const computed = computeLicenseMetrics(newRecord);
-  const receipt = appendReceipt(
-    actor,
-    "LICENSE_ADDED",
-    `${computed.holderName} (${computed.licenseNumber})`,
-    `Enrolled ${computed.state} ${computed.credentialTitle} requiring ${computed.requiredTotalHours} CE hrs (expires ${computed.expirationDate}).`
+  await db.withOrg(orgId, (ctx) =>
+    ctx.putRecord(LICENSES_COLLECTION, newRecord.id, newRecord)
   );
 
-  const summary = computeSummary(store.licenses.map(computeLicenseMetrics), store.approvals);
+  const computed = computeLicenseMetrics(newRecord);
+  const summaryText = `Enrolled ${computed.state} ${computed.credentialTitle} (${computed.licenseNumber}) for ${computed.holderName} requiring ${computed.requiredTotalHours} CE hrs (expires ${computed.expirationDate}).`;
+
+  const receipt = createOperationReceiptV2({
+    orgId,
+    tenantId: orgId,
+    actor,
+    operation: "license.enrolled",
+    intent: {
+      summary: summaryText,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["LICENSE_ENROLLMENT_AUDIT", "postgres_force_rls"],
+    validation: [
+      {
+        id: "license_record_persisted",
+        status: "passed",
+        detail: `Persisted ${computed.id} (${computed.licenseNumber})`,
+      },
+    ],
+    inputs: {
+      holderName: computed.holderName,
+      state: computed.state,
+      licenseNumber: computed.licenseNumber,
+      requiredTotalHours: computed.requiredTotalHours,
+    },
+    outputs: {
+      licenseId: computed.id,
+      effectiveMissingHours: computed.effectiveMissingHours,
+      status: computed.status,
+    },
+    resultSummary: summaryText,
+    metadata: {
+      app_slug: APP_SLUG,
+      target: `${computed.holderName} (${computed.licenseNumber})`,
+    },
+  });
+
+  await persistAndEmitReceipt(db, receipt);
+
+  const [allRaw, approvals] = await Promise.all([
+    getAllLicenseRecordsForOrg(orgId),
+    listApprovalItemsForOrg(orgId),
+  ]);
+  const summary = computeSummary(allRaw.map(computeLicenseMetrics), approvals);
+
   return { license: computed, summary, receipt };
 }
 
-export function logCompletedCredit(
+export async function logCompletedCreditForOrg(
+  orgId: string,
   licenseId: string,
   input: LogCreditInput,
   actor = "Human Operator"
-): {
+): Promise<{
   license: LicenseWithMetrics;
   credit: CompletedCredit;
   summary: ComplianceSummary;
-  receipt: ReceiptLogEntry;
-} | null {
-  const store = getStore();
-  const target = store.licenses.find((l) => l.id === licenseId);
+  receipt: OperationReceiptV2;
+} | null> {
+  await ensureOrgSeeded(orgId);
+  const db = getDb();
+
+  const target = await db.withOrg(orgId, (ctx) =>
+    ctx.getRecord<LicenseRecord>(LICENSES_COLLECTION, licenseId)
+  );
   if (!target) return null;
 
   const hours = Number(input.hours);
@@ -832,7 +1131,7 @@ export function logCompletedCredit(
   }
 
   const credit: CompletedCredit = {
-    id: `crd-${Date.now().toString(36)}-${Math.floor(Math.random() * 999)}`,
+    id: `crd-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`,
     title: input.title.trim(),
     provider: input.provider.trim(),
     accreditor: input.accreditor?.trim() || "State Board Approved Provider",
@@ -848,27 +1147,123 @@ export function logCompletedCredit(
     verified: true,
   };
 
-  target.credits = [credit, ...target.credits];
-  const computed = computeLicenseMetrics(target);
+  const updatedRecord: LicenseRecord = {
+    ...target,
+    credits: [credit, ...target.credits],
+  };
 
-  const receipt = appendReceipt(
-    actor,
-    "CREDIT_LOGGED",
-    `${computed.holderName} (${computed.licenseNumber})`,
-    `Logged ${credit.hours}h "${credit.title}" (Cert #${credit.certificateNumber}). Remaining gap: ${computed.effectiveMissingHours}h — Status: ${computed.status.toUpperCase()}.`
+  await db.withOrg(orgId, (ctx) =>
+    ctx.putRecord(LICENSES_COLLECTION, updatedRecord.id, updatedRecord)
   );
 
-  const summary = computeSummary(store.licenses.map(computeLicenseMetrics), store.approvals);
+  const computed = computeLicenseMetrics(updatedRecord);
+  const summaryText = `Logged ${credit.hours}h "${credit.title}" (Cert #${credit.certificateNumber}) for ${computed.holderName} (${computed.licenseNumber}). Remaining gap: ${computed.effectiveMissingHours}h — Status: ${computed.status.toUpperCase()}.`;
+
+  const receipt = createOperationReceiptV2({
+    orgId,
+    tenantId: orgId,
+    actor,
+    operation: "license.credit_logged",
+    intent: {
+      summary: summaryText,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["CERTIFICATE_LEDGER_INTEGRITY", "GAP_ENGINE_RECALCULATION"],
+    validation: [
+      {
+        id: "credit_hours_positive",
+        status: "passed",
+        detail: `${credit.hours}h verified from ${credit.provider}`,
+      },
+      {
+        id: "gap_recalculated",
+        status: "passed",
+        detail: `effectiveMissingHours=${computed.effectiveMissingHours}; auditReady=${String(computed.auditReady)}`,
+      },
+    ],
+    inputs: {
+      licenseId,
+      title: credit.title,
+      provider: credit.provider,
+      hours: credit.hours,
+      topicTags: credit.topicTags,
+    },
+    outputs: {
+      creditId: credit.id,
+      completedTotalHours: computed.completedTotalHours,
+      effectiveMissingHours: computed.effectiveMissingHours,
+      status: computed.status,
+      auditReady: computed.auditReady,
+    },
+    resultSummary: summaryText,
+    metadata: {
+      app_slug: APP_SLUG,
+      target: `${computed.holderName} (${computed.licenseNumber})`,
+    },
+  });
+
+  await persistAndEmitReceipt(db, receipt);
+
+  const [allRaw, approvals] = await Promise.all([
+    getAllLicenseRecordsForOrg(orgId),
+    listApprovalItemsForOrg(orgId),
+  ]);
+  const summary = computeSummary(allRaw.map(computeLicenseMetrics), approvals);
+
   return { license: computed, credit, summary, receipt };
 }
 
-export function queueReminderApproval(
+function parseQwenReminderDraft(
+  rawText: string,
+  fallbackDraft: { subject: string; bodyPreview: string }
+): { subject: string; bodyPreview: string } {
+  const cleaned = rawText
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+    const subject =
+      typeof parsed.subject === "string" && parsed.subject.trim().length > 0
+        ? parsed.subject.trim()
+        : fallbackDraft.subject;
+    const bodyPreview =
+      typeof parsed.bodyPreview === "string" &&
+      parsed.bodyPreview.trim().length > 0
+        ? parsed.bodyPreview.trim()
+        : typeof parsed.body === "string" && parsed.body.trim().length > 0
+          ? parsed.body.trim()
+          : fallbackDraft.bodyPreview;
+    return { subject, bodyPreview };
+  } catch {
+    return {
+      subject: fallbackDraft.subject,
+      bodyPreview: cleaned.length > 0 ? cleaned : fallbackDraft.bodyPreview,
+    };
+  }
+}
+
+export async function queueReminderApprovalForOrg(
+  orgId: string,
   licenseId: string,
-  actor = "AMOS Compliance Agent"
-): { approval: ApprovalItem; summary: ComplianceSummary; receipt: ReceiptLogEntry } | null {
-  const store = getStore();
-  const license = getLicenseById(licenseId);
+  opts: {
+    actor?: string;
+    tenantId?: string;
+    authHeaders?: ForwardedAuthHeaders;
+    fetch?: typeof globalThis.fetch;
+    qwenBaseUrl?: string;
+  } = {}
+): Promise<{
+  approval: ApprovalItem;
+  approvalRecord: ApprovalRequestRecord;
+  summary: ComplianceSummary;
+  receipt: OperationReceiptV2;
+} | null> {
+  const license = await getLicenseByIdForOrg(orgId, licenseId);
   if (!license) return null;
+
+  const db = getDb();
+  const actor = opts.actor?.trim() || "AMOS Compliance Agent";
 
   const missingTopicsList = license.topicGaps
     .filter((t) => !t.satisfied)
@@ -880,70 +1275,196 @@ export function queueReminderApproval(
     ? `EXPIRED ${Math.abs(license.daysUntilExpiration)} DAYS AGO`
     : `${license.daysUntilExpiration} Days Remaining`;
 
-  const approval: ApprovalItem = {
-    id: `apr-${Date.now().toString(36)}`,
-    type: isOverdue ? "escalation_notice" : "renewal_reminder_email",
-    licenseId: license.id,
-    recipientName: license.holderName,
-    recipientEmail: license.holderEmail,
+  const fallbackCopy = {
     subject: `${isOverdue ? "[URGENT] " : ""}Renewal Action Required (${urgencyLabel}): ${license.state} ${license.credentialTitle} #${license.licenseNumber}`,
     bodyPreview: `Hi ${license.holderName.split(" ")[0]} — Your ${license.boardName} credential (#${license.licenseNumber}) currently has ${license.completedTotalHours}/${license.requiredTotalHours} CE hours logged (${license.effectiveMissingHours}h gap${missingTopicsList ? `, including ${missingTopicsList}` : ""}). Upload your completion certificate to generate your audit-ready renewal binder.`,
-    riskLevel: isOverdue ? "high" : license.daysUntilExpiration <= 30 ? "medium" : "low",
-    status: "pending_approval",
-    createdAt: new Date().toISOString(),
-    rationale: `Queued for human review before dispatching outbound reminder email to ${license.holderEmail}.`,
   };
 
-  store.approvals = [approval, ...store.approvals];
-  const receipt = appendReceipt(
-    actor,
-    "REMINDER_QUEUED",
-    `${license.holderName} (${license.licenseNumber})`,
-    `Drafted outbound renewal reminder (${approval.id}) pending human approval.`
+  const qwenResult = await generateWithAmosQwen<{
+    subject: string;
+    bodyPreview: string;
+  }>({
+    appSlug: APP_SLUG,
+    taskFamily: "ceu_renewal_reminder",
+    systemPrompt:
+      "You are the AMOS CEU & License Renewal Concierge compliance coordinator. Draft clear, accurate, board-specific continuing education reminder emails for licensed staff. Respond ONLY with JSON containing {\"subject\": \"...\", \"bodyPreview\": \"...\"}.",
+    userPrompt: JSON.stringify({
+      holderName: license.holderName,
+      credentialTitle: license.credentialTitle,
+      state: license.state,
+      boardName: license.boardName,
+      licenseNumber: license.licenseNumber,
+      daysUntilExpiration: license.daysUntilExpiration,
+      completedTotalHours: license.completedTotalHours,
+      requiredTotalHours: license.requiredTotalHours,
+      effectiveMissingHours: license.effectiveMissingHours,
+      missingTopics: missingTopicsList || "none",
+      latePenaltyNote: license.latePenaltyNote,
+    }),
+    authHeaders: opts.authHeaders,
+    qwenBaseUrl: opts.qwenBaseUrl,
+    fetch: opts.fetch,
+    timeoutMs: 1500,
+    parseResponse: (rawText) => parseQwenReminderDraft(rawText, fallbackCopy),
+    fallback: () => fallbackCopy,
+  });
+
+  const approvalType: ApprovalType = isOverdue
+    ? "escalation_notice"
+    : "renewal_reminder_email";
+  const riskLevel: "low" | "medium" | "high" = isOverdue
+    ? "high"
+    : license.daysUntilExpiration <= 30
+      ? "medium"
+      : "low";
+  const rationale = `Queued for human review before dispatching outbound reminder email to ${license.holderEmail}.`;
+
+  const created = await createApprovalRequest(
+    db,
+    {
+      id: `apr-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`,
+      orgId,
+      tenantId: opts.tenantId ?? orgId,
+      appSlug: APP_SLUG,
+      title: qwenResult.output.subject,
+      summary: qwenResult.output.bodyPreview,
+      actionType: approvalType,
+      scopeClassification: "relay_mutating",
+      requestedBy: actor,
+      targetRef: license.id,
+      payload: {
+        licenseId: license.id,
+        type: approvalType,
+        recipientName: license.holderName,
+        recipientEmail: license.holderEmail,
+        subject: qwenResult.output.subject,
+        bodyPreview: qwenResult.output.bodyPreview,
+        riskLevel,
+        rationale,
+        draftSource: qwenResult.source,
+      },
+      citedProcedures: qwenResult.citedProcedures,
+      guardrails: [
+        "STAFF_EMAIL_APPROVAL_GATE",
+        "no_unapproved_external_emails",
+      ],
+    },
+    opts.fetch ? { fetch: opts.fetch } : {}
   );
 
-  const summary = computeSummary(store.licenses.map(computeLicenseMetrics), store.approvals);
-  return { approval, summary, receipt };
+  const approvalItem: ApprovalItem = {
+    ...approvalRecordToItem(created.approval),
+    draftSource: qwenResult.source,
+  };
+
+  const [allRaw, approvals] = await Promise.all([
+    getAllLicenseRecordsForOrg(orgId),
+    listApprovalItemsForOrg(orgId),
+  ]);
+  const summary = computeSummary(allRaw.map(computeLicenseMetrics), approvals);
+
+  return {
+    approval: approvalItem,
+    approvalRecord: created.approval,
+    summary,
+    receipt: created.receipt,
+  };
 }
 
-export function decideApproval(
-  approvalId: string,
-  decision: "approved_sent" | "rejected",
-  decidedBy = "Compliance Admin"
-): { approval: ApprovalItem; summary: ComplianceSummary; receipt: ReceiptLogEntry } | null {
-  const store = getStore();
-  const item = store.approvals.find((a) => a.id === approvalId);
-  if (!item) return null;
+export async function resolveReminderApprovalForOrg(
+  orgId: string,
+  input: {
+    id: string;
+    decision: ApprovalDecisionInput;
+    actor: string;
+    rationale?: string;
+    editedPayload?: Record<string, unknown>;
+  },
+  opts: {
+    authHeaders?: ForwardedAuthHeaders;
+    fetch?: typeof globalThis.fetch;
+    awaitEpisode?: boolean;
+  } = {}
+): Promise<
+  | {
+      ok: true;
+      resolved: ResolveApprovalResult;
+      approvalItem: ApprovalItem;
+      summary: ComplianceSummary;
+    }
+  | { ok: false; code: number; error: string }
+> {
+  await ensureOrgSeeded(orgId);
+  const db = getDb();
 
-  item.status = decision;
-  item.decidedAt = new Date().toISOString();
-  item.decidedBy = decidedBy;
+  const existing = await getApprovalRequest(db, orgId, input.id);
+  if (!existing) {
+    return {
+      ok: false,
+      code: 404,
+      error: `Approval item '${input.id}' not found.`,
+    };
+  }
 
-  const receipt = appendReceipt(
-    decidedBy,
-    decision === "approved_sent" ? "REMINDER_APPROVED_DISPATCHED" : "REMINDER_REJECTED",
-    `${item.recipientName} <${item.recipientEmail}>`,
-    decision === "approved_sent"
-      ? `Approved & dispatched email "${item.subject}" (${item.id}).`
-      : `Rejected outbound draft "${item.subject}" (${item.id}).`
+  if (existing.status !== "pending") {
+    return {
+      ok: false,
+      code: 409,
+      error: `Approval item '${input.id}' is already '${existing.status}' and cannot be re-processed.`,
+    };
+  }
+
+  const mergedEditedPayload = input.editedPayload
+    ? {
+        ...existing.payload,
+        ...input.editedPayload,
+      }
+    : undefined;
+
+  const resolved = await resolveApprovalRequest(
+    db,
+    input.id,
+    input.decision,
+    input.actor,
+    input.rationale ?? "",
+    {
+      orgId,
+      editedPayload: mergedEditedPayload,
+      taskFamily: "ceu_renewal_reminder",
+      objective: existing.title,
+      authHeaders: opts.authHeaders,
+      fetch: opts.fetch,
+      awaitEpisode: opts.awaitEpisode,
+    }
   );
 
-  const summary = computeSummary(store.licenses.map(computeLicenseMetrics), store.approvals);
-  return { approval: item, summary, receipt };
+  const [allRaw, approvals] = await Promise.all([
+    getAllLicenseRecordsForOrg(orgId),
+    listApprovalItemsForOrg(orgId),
+  ]);
+  const summary = computeSummary(allRaw.map(computeLicenseMetrics), approvals);
+
+  return {
+    ok: true,
+    resolved,
+    approvalItem: approvalRecordToItem(resolved.approval),
+    summary,
+  };
 }
 
-export function generateRenewalBinder(
+export async function generateRenewalBinderForOrg(
+  orgId: string,
   licenseId: string,
   actor = "AMOS Compliance Agent"
-): RenewalBinder | null {
-  const license = getLicenseById(licenseId);
+): Promise<RenewalBinder | null> {
+  const license = await getLicenseByIdForOrg(orgId, licenseId);
   if (!license) return null;
 
+  const db = getDb();
   const generatedAt = new Date().toISOString();
-  const binderId = `bnd-${license.state.toLowerCase()}-${license.licenseNumber.replace(/[^A-Z0-9]/gi, "").toLowerCase()}-${generatedAt.slice(0, 10)}`;
-  const integrityHash = makeReceiptHash(
-    `${binderId}:${license.completedTotalHours}:${license.credits.map((c) => c.certificateNumber).join(",")}`
-  );
+  const binderId = `bnd-${license.state.toLowerCase()}-${license.licenseNumber
+    .replace(/[^A-Z0-9]/gi, "")
+    .toLowerCase()}-${generatedAt.slice(0, 10)}`;
 
   const recommendedNextSteps: string[] = [];
   if (license.auditReady) {
@@ -961,9 +1482,13 @@ export function generateRenewalBinder(
     }
     if (license.remainingTotalHours > license.totalMandatoryGapHours) {
       const rem = Number(
-        (license.remainingTotalHours - license.totalMandatoryGapHours).toFixed(2)
+        (license.remainingTotalHours - license.totalMandatoryGapHours).toFixed(
+          2
+        )
       );
-      recommendedNextSteps.push(`Complete ${rem}h additional board-accredited general CEU hours.`);
+      recommendedNextSteps.push(
+        `Complete ${rem}h additional board-accredited general CEU hours.`
+      );
     }
     if (license.daysUntilExpiration < 0) {
       recommendedNextSteps.push(
@@ -971,6 +1496,51 @@ export function generateRenewalBinder(
       );
     }
   }
+
+  const receipt = createOperationReceiptV2({
+    orgId,
+    tenantId: orgId,
+    actor,
+    operation: "license.binder_generated",
+    intent: {
+      summary: `Generated audit binder ${binderId} for ${license.holderName} (${license.licenseNumber}) — ${license.auditReady ? "AUDIT_READY" : "ACTION_REQUIRED"}.`,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["AUDIT_BINDER_ATTESTATION", "CERTIFICATE_LEDGER_INTEGRITY"],
+    validation: [
+      {
+        id: "certificate_ledger_hashed",
+        status: "passed",
+        detail: `${license.credits.length} verified certificates (${license.completedTotalHours}/${license.requiredTotalHours}h)`,
+      },
+      {
+        id: "mandatory_topics_checked",
+        status: "passed",
+        detail: `mandatoryGapHours=${license.totalMandatoryGapHours}`,
+      },
+    ],
+    inputs: {
+      licenseId: license.id,
+      licenseNumber: license.licenseNumber,
+      certificates: license.credits.map((c) => c.certificateNumber),
+    },
+    outputs: {
+      binderId,
+      auditReady: license.auditReady,
+      completedTotalHours: license.completedTotalHours,
+      effectiveMissingHours: license.effectiveMissingHours,
+    },
+    resultSummary: `Binder ${binderId} generated (${license.auditReady ? "AUDIT_READY" : "ACTION_REQUIRED"})`,
+    metadata: {
+      app_slug: APP_SLUG,
+      target: `${license.holderName} (${license.licenseNumber})`,
+    },
+    createdAt: generatedAt,
+  });
+
+  await persistAndEmitReceipt(db, receipt);
+
+  const integrityHash = `sha256:${receipt.receipt_hash}`;
 
   const topicsMd =
     license.topicGaps.length === 0
@@ -999,6 +1569,7 @@ export function generateRenewalBinder(
     ``,
     `- **Binder ID:** \`${binderId}\``,
     `- **Generated:** ${generatedAt}`,
+    `- **Receipt ID:** \`${receipt.receipt_id}\``,
     `- **Integrity Receipt:** \`${integrityHash}\``,
     `- **Attestation Status:** **${license.auditReady ? "AUDIT READY — COMPLIANT" : "ACTION REQUIRED — CE GAP OPEN"}**`,
     ``,
@@ -1028,17 +1599,12 @@ export function generateRenewalBinder(
     `_Prepared by AMOS CEU & License Renewal Concierge (amos-ceu-concierge v1.0.0)_`,
   ].join("\n");
 
-  appendReceipt(
-    actor,
-    "RENEWAL_BINDER_GENERATED",
-    `${license.holderName} (${license.licenseNumber})`,
-    `Generated audit binder ${binderId} (${license.auditReady ? "AUDIT_READY" : "ACTION_REQUIRED"}, integrity ${integrityHash}).`
-  );
-
   return {
     binderId,
     generatedAt,
     integrityHash,
+    receiptId: receipt.receipt_id,
+    receipt,
     auditReady: license.auditReady,
     attestationStatus: license.auditReady ? "AUDIT_READY" : "ACTION_REQUIRED",
     license,

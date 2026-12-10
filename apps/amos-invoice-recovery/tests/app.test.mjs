@@ -168,45 +168,95 @@ describe("Auth fail-closed, entitlements, multi-tenant RLS isolation & durable l
   beforeEach(setupFreshDb);
   afterEach(cleanupTempDir);
 
-  it("allows unauthenticated read-only demo preview while failing closed (401/403) on writes", async () => {
-    const previewRes = await invoicesGet(
+  it("isolates unauthenticated visitors per amos_sandbox_sid cookie (no 401, no cross-visitor RAM leak) while failing closed on forged tokens & missing entitlements", async () => {
+    const visitorARes = await invoicesGet(
       new Request("http://localhost:3000/api/invoices")
     );
-    assert.equal(previewRes.status, 200);
-    const preview = await previewRes.json();
-    assert.equal(preview.demo, true);
-    assert.equal(preview.readOnlyPreview, true);
-    assert.ok(preview.invoices.length >= 8);
-    assert.ok(preview.metrics.pendingApprovalsCount >= 3);
+    assert.equal(visitorARes.status, 200);
+    const cookieAHeader = visitorARes.headers.get("set-cookie") ?? "";
+    assert.match(cookieAHeader, /amos_sandbox_sid=/);
+    assert.match(cookieAHeader, /HttpOnly/);
+    assert.match(cookieAHeader, /SameSite=Lax/);
+    assert.match(cookieAHeader, /Secure/);
+    const cookieAPair = cookieAHeader.split(";")[0];
 
-    // Unauthenticated POST / PATCH -> 401
-    const unauthPost = await invoicesPost(
-      makeJsonRequest("http://localhost:3000/api/invoices", "POST", {
-        customerName: "Blocked Co",
-        contactName: "Nobody",
-        jobTitle: "Roof Patch",
-        amountDollars: 1000,
-        daysAging: 15,
-      })
+    const previewA = await visitorARes.json();
+    assert.equal(previewA.mode, "sandbox");
+    assert.equal(previewA.demo, true);
+    const initialCount = previewA.invoices.length;
+    assert.ok(initialCount >= 8);
+    assert.ok(previewA.metrics.pendingApprovalsCount >= 3);
+
+    // Visitor A creates a new invoice in isolated sandbox -> succeeds with 201!
+    const visitorAPost = await invoicesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/invoices",
+        "POST",
+        {
+          customerName: "Visitor A Roofing Co",
+          contactName: "Alice",
+          jobTitle: "Roof Patch",
+          amountDollars: 1000,
+          daysAging: 15,
+        },
+        { Cookie: cookieAPair }
+      )
     );
-    assert.equal(unauthPost.status, 401);
+    assert.equal(visitorAPost.status, 201);
+    const postAData = await visitorAPost.json();
+    assert.equal(postAData.mode, "sandbox");
+    assert.equal(postAData.snapshot.invoices.length, initialCount + 1);
 
-    const unauthPatch = await invoicesPatch(
-      makeJsonRequest("http://localhost:3000/api/invoices", "PATCH", {
-        action: "draft_nudge",
-        invoiceId: "INV-4821",
-      })
+    // Visitor B (no cookie) gets a brand-new sandbox session without Visitor A's invoice!
+    const visitorBRes = await invoicesGet(
+      new Request("http://localhost:3000/api/invoices")
     );
-    assert.equal(unauthPatch.status, 401);
+    const previewB = await visitorBRes.json();
+    assert.equal(previewB.mode, "sandbox");
+    assert.equal(previewB.invoices.length, initialCount);
+    assert.ok(
+      !previewB.invoices.some((inv) => inv.customerName === "Visitor A Roofing Co"),
+      "Visitor A sandbox mutation must never leak to Visitor B"
+    );
 
+    // Sandbox /api/approvals and /api/receipts return 200 mode: "sandbox"
     assert.equal(
-      (await approvalsGet(new Request("http://localhost:3000/api/approvals"))).status,
-      401
+      (
+        await approvalsGet(
+          new Request("http://localhost:3000/api/approvals", {
+            headers: { Cookie: cookieAPair },
+          })
+        )
+      ).status,
+      200
     );
     assert.equal(
-      (await receiptsGet(new Request("http://localhost:3000/api/receipts"))).status,
-      401
+      (
+        await receiptsGet(
+          new Request("http://localhost:3000/api/receipts", {
+            headers: { Cookie: cookieAPair },
+          })
+        )
+      ).status,
+      200
     );
+
+    // Forged JWT MUST fail closed with 401
+    const forgedPost = await invoicesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/invoices",
+        "POST",
+        {
+          customerName: "Forged Co",
+          contactName: "Bad",
+          jobTitle: "Roof Patch",
+          amountDollars: 1000,
+          daysAging: 15,
+        },
+        { Authorization: "Bearer forged.jwt.token" }
+      )
+    );
+    assert.equal(forgedPost.status, 401);
 
     // Valid token missing app.access entitlement -> 403
     const noEntToken = makeToken({ entitlements: ["other.app"] });
@@ -344,7 +394,12 @@ describe("Auth fail-closed, entitlements, multi-tenant RLS isolation & durable l
     );
     assert.equal(approveRes.status, 200);
     const approved = await approveRes.json();
+    assert.equal(approved.mode, "authenticated");
     assert.equal(approved.approval.status, "approved");
+    assert.equal(approved.wasEdited, true);
+    assert.equal(approved.approval.was_edited, true);
+    assert.equal(approved.approval.initial_payload.subject, drafted.nudge.subject);
+    assert.equal(approved.approval.payload.subject, "Updated Roof Invoice Reminder");
     assert.equal(approved.nudge.status, "dispatched");
     assert.equal(verifyOperationReceiptV2(approved.receipt).valid, true);
     assert.equal(approved.feedbackSignal.signal_type, "human_approval_decision");

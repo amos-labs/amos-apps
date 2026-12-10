@@ -1,4 +1,21 @@
 import { createHash } from "node:crypto";
+import {
+  createApprovalRequest,
+  createOperationReceiptV2,
+  generateWithAmosQwen,
+  getApprovalRequest,
+  isSandboxOrgId,
+  listApprovalRequests,
+  listReceipts,
+  persistAndEmitReceipt,
+  resolveApprovalRequest,
+  type AmosSessionMode,
+  type ApprovalRequestRecord,
+  type ForwardedAuthHeaders,
+  type OperationReceiptV2,
+  type ResolveApprovalResult,
+} from "@amos/app-sdk";
+import { APP_SLUG, ensureAppSchema, getDb } from "./amos.ts";
 
 export type Jurisdiction =
   | "federal"
@@ -83,6 +100,7 @@ export interface RfpOpportunity {
   lastCheckedAt: string;
   templateHistory: TemplateRunEntry[];
   summary: string;
+  orderIndex?: number;
 }
 
 export interface GoNoGoBrief {
@@ -96,16 +114,22 @@ export interface GoNoGoBrief {
   recommendation: "GO" | "CONDITIONAL_GO" | "NO_GO";
   status: "pending_approval" | "approved_dispatched" | "archived_no_go";
   executiveSummary: string;
+  initialExecutiveSummary?: string;
   winThemes: string[];
   complianceRisks: string[];
   estimatedBidEffortHours: number;
   proposedCaptureLead: string;
+  wasEdited?: boolean;
+  generationSource?: "amos-qwen4" | "deterministic-fallback" | "custom-input";
+  citedProcedures?: string[];
   createdAt: string;
   createdBy: string;
   decidedAt?: string;
   decidedBy?: string;
   decisionNote?: string;
   receiptId?: string;
+  receiptHash?: string;
+  orderIndex?: number;
 }
 
 export interface OperationReceipt {
@@ -122,7 +146,10 @@ export interface OperationReceipt {
     | "human_rejected_archived";
   amosTemplate: AmosTemplateName;
   checksum: string;
+  receiptHash?: string;
+  wasEdited?: boolean;
   details: string;
+  orderIndex?: number;
 }
 
 export interface AmosTemplateDescriptor {
@@ -134,6 +161,7 @@ export interface AmosTemplateDescriptor {
   governanceMode: "read_only_automated" | "queues_human_approval";
   lastRunAt: string;
   runsCount: number;
+  orderIndex?: number;
 }
 
 export interface WorkspaceKpis {
@@ -148,23 +176,37 @@ export interface WorkspaceKpis {
 }
 
 export interface WorkspaceState {
+  mode?: AmosSessionMode;
+  orgId?: string;
   rfps: RfpOpportunity[];
   briefs: GoNoGoBrief[];
   receipts: OperationReceipt[];
+  approvals?: ApprovalRequestRecord[];
+  operationReceipts?: OperationReceiptV2[];
   templates: AmosTemplateDescriptor[];
   kpis: WorkspaceKpis;
   generatedAtMs: number;
   defaultDeadlineDate: string;
 }
 
-interface InternalStore {
-  rfps: RfpOpportunity[];
-  briefs: GoNoGoBrief[];
-  receipts: OperationReceipt[];
-  templates: AmosTemplateDescriptor[];
-  discoveryCursor: number;
-  seq: number;
+export interface RfpOrgContext {
+  orgId: string;
+  tenantId?: string;
+  actor?: string;
+  authHeaders?: ForwardedAuthHeaders;
 }
+
+interface RfpOrgMeta {
+  initialized: boolean;
+  seq: number;
+  discoveryCursor: number;
+}
+
+const COLLECTION_META = "rfp_meta";
+const COLLECTION_RFPS = "rfp_opportunities";
+const COLLECTION_BRIEFS = "rfp_briefs";
+const COLLECTION_RECEIPTS = "rfp_receipt_log";
+const COLLECTION_TEMPLATES = "rfp_templates";
 
 function isoOffsetDays(days: number): string {
   const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
@@ -178,8 +220,7 @@ function isoOffsetHours(hours: number): string {
 
 function makeChecksum(seed: string): string {
   return (
-    "sha256-" +
-    createHash("sha256").update(seed).digest("hex").slice(0, 14)
+    "sha256-" + createHash("sha256").update(seed).digest("hex").slice(0, 14)
   );
 }
 
@@ -286,13 +327,73 @@ const DISCOVERY_POOL: Omit<
   },
 ];
 
-function createInitialStore(): InternalStore {
+function buildCleanTemplates(seededCounts: boolean): AmosTemplateDescriptor[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: "rfp_opportunity_monitor",
+      action: "poll_rfp_search",
+      label: "Opportunity Radar Monitor",
+      cadence: "Every 6h · Deterministic Poll",
+      description:
+        "Queries SAM.gov, state, municipal, and cooperative portals across target NAICS codes and scores fit (0–100).",
+      governanceMode: "read_only_automated",
+      lastRunAt: seededCounts ? isoOffsetHours(-1) : now,
+      runsCount: seededCounts ? 42 : 0,
+      orderIndex: 4,
+    },
+    {
+      id: "rfp_amendment_monitor",
+      action: "recheck_rfp_notices",
+      label: "Amendment & Delta Watcher",
+      cadence: "Every 2h · Diff Check",
+      description:
+        "Re-checks tracked solicitations for Q&A addenda, scope mutations, wage updates, and deadline shifts.",
+      governanceMode: "read_only_automated",
+      lastRunAt: seededCounts ? isoOffsetHours(-1) : now,
+      runsCount: seededCounts ? 118 : 0,
+      orderIndex: 3,
+    },
+    {
+      id: "rfp_evidence_monitor",
+      action: "collect_rfp_notice_evidence",
+      label: "Attachment & SOW Evidence Collector",
+      cadence: "On Delta / On Demand",
+      description:
+        "Ingests SOW, PWS, pricing workbooks, and bonding exhibits; computes SHA-256 digests and extracts compliance clauses.",
+      governanceMode: "read_only_automated",
+      lastRunAt: seededCounts ? isoOffsetHours(-4) : now,
+      runsCount: seededCounts ? 67 : 0,
+      orderIndex: 2,
+    },
+    {
+      id: "rfp_research_dispatch",
+      action: "dispatch_rfp_research",
+      label: "Go/No-Go Research Dispatcher",
+      cadence: "Human-Gated Dispatch",
+      description:
+        "Synthesizes capture strategy, win themes, effort estimate, and compliance risks into a brief parked in Principal Approval Queue.",
+      governanceMode: "queues_human_approval",
+      lastRunAt: seededCounts ? isoOffsetHours(-3) : now,
+      runsCount: seededCounts ? 19 : 0,
+      orderIndex: 1,
+    },
+  ];
+}
+
+function buildSeedFixtures(): {
+  rfps: RfpOpportunity[];
+  briefs: GoNoGoBrief[];
+  receipts: OperationReceipt[];
+  templates: AmosTemplateDescriptor[];
+} {
   const rfps: RfpOpportunity[] = [
     {
       id: "RFP-SAM-0419",
       noticeId: "SAM-15F06726R-0042",
       title: "SAM.gov Law Enforcement Training LMS Modernization",
-      agency: "U.S. Dept. of Justice — FLETC / Law Enforcement Training Division",
+      agency:
+        "U.S. Dept. of Justice — FLETC / Law Enforcement Training Division",
       jurisdiction: "federal",
       sourcePortal: "SAM.gov",
       naicsCode: "611430",
@@ -384,34 +485,40 @@ function createInitialStore(): InternalStore {
           template: "rfp_opportunity_monitor",
           action: "poll_rfp_search",
           ranAt: isoOffsetDays(-5),
-          summary: "Matched NAICS 611430 solicitation on SAM.gov with 94 fit score.",
+          summary:
+            "Matched NAICS 611430 solicitation on SAM.gov with 94 fit score.",
         },
         {
           template: "rfp_amendment_monitor",
           action: "recheck_rfp_notices",
           ranAt: isoOffsetHours(-6),
-          summary: "Detected high-impact Amendment 0002 (CJIS v5.9.5 & +4d Q&A shift).",
+          summary:
+            "Detected high-impact Amendment 0002 (CJIS v5.9.5 & +4d Q&A shift).",
         },
         {
           template: "rfp_evidence_monitor",
           action: "collect_rfp_notice_evidence",
           ranAt: isoOffsetHours(-5),
-          summary: "Collected & hashed 3/4 core packets including Amendment 0002 addendum.",
+          summary:
+            "Collected & hashed 3/4 core packets including Amendment 0002 addendum.",
         },
         {
           template: "rfp_research_dispatch",
           action: "dispatch_rfp_research",
           ranAt: isoOffsetHours(-3),
-          summary: "Compiled Go/No-Go brief BRIEF-2026-101 and parked for principal approval.",
+          summary:
+            "Compiled Go/No-Go brief BRIEF-2026-101 and parked for principal approval.",
         },
       ],
       summary:
         "Modern cloud Learning Management System and compliance accreditation portal for federal & state partner law enforcement academies, including CEU tracking, firearms/defensive tactics qualification logs, and automated state POST reporting.",
+      orderIndex: 105,
     },
     {
       id: "RFP-MUN-0881",
       noticeId: "MUN-ATX-2026-RF-881",
-      title: "Municipal Commercial Roofing Indefinite-Delivery Contract (IDIQ)",
+      title:
+        "Municipal Commercial Roofing Indefinite-Delivery Contract (IDIQ)",
       agency: "City of Austin — Building Services Department",
       jurisdiction: "municipal",
       sourcePortal: "Austin Finance Online / BidNet",
@@ -493,11 +600,13 @@ function createInitialStore(): InternalStore {
           template: "rfp_amendment_monitor",
           action: "recheck_rfp_notices",
           ranAt: isoOffsetHours(-11),
-          summary: "Flagged Addendum #3 (80-mil TPO upgrade & wage table update).",
+          summary:
+            "Flagged Addendum #3 (80-mil TPO upgrade & wage table update).",
         },
       ],
       summary:
         "On-call commercial roof replacement, preventative maintenance, thermal moisture diagnostics, and emergency storm response across City of Austin municipal facilities.",
+      orderIndex: 104,
     },
     {
       id: "RFP-CTY-0019",
@@ -583,17 +692,20 @@ function createInitialStore(): InternalStore {
           template: "rfp_evidence_monitor",
           action: "collect_rfp_notice_evidence",
           ranAt: isoOffsetDays(-1),
-          summary: "All 3/3 required SOW, pricing, and malpractice compliance packets verified.",
+          summary:
+            "All 3/3 required SOW, pricing, and malpractice compliance packets verified.",
         },
         {
           template: "rfp_research_dispatch",
           action: "dispatch_rfp_research",
           ranAt: isoOffsetHours(-4),
-          summary: "Compiled Go/No-Go brief BRIEF-2026-102 and queued for principal sign-off.",
+          summary:
+            "Compiled Go/No-Go brief BRIEF-2026-102 and queued for principal sign-off.",
         },
       ],
       summary:
         "Independent legal compliance audit of county public records fulfillment, privilege redaction controls, statutory response SLAs, and intake escalation protocols.",
+      orderIndex: 103,
     },
     {
       id: "RFP-ST-0309",
@@ -603,7 +715,8 @@ function createInitialStore(): InternalStore {
       jurisdiction: "state",
       sourcePortal: "MyFloridaMarketPlace (MFMP)",
       naicsCode: "339113",
-      naicsLabel: "Surgical Appliance & Safety Equipment / Emergency Gear",
+      naicsLabel:
+        "Surgical Appliance & Safety Equipment / Emergency Gear",
       setAside: "Full & Open · Veteran Preference",
       estimatedValueUsd: 2150000,
       fitScore: 76,
@@ -673,11 +786,13 @@ function createInitialStore(): InternalStore {
           template: "rfp_opportunity_monitor",
           action: "poll_rfp_search",
           ranAt: isoOffsetDays(-7),
-          summary: "Matched MFMP ITN for Emergency Equipment & Readiness Portal.",
+          summary:
+            "Matched MFMP ITN for Emergency Equipment & Readiness Portal.",
         },
       ],
       summary:
         "Statewide emergency response equipment fulfillment contract paired with a cloud inventory, chain-of-custody, and county EOC deployment portal compliant with FEMA 2 CFR 200.",
+      orderIndex: 102,
     },
     {
       id: "RFP-REG-0107",
@@ -763,23 +878,27 @@ function createInitialStore(): InternalStore {
           template: "rfp_opportunity_monitor",
           action: "poll_rfp_search",
           ranAt: isoOffsetDays(-4),
-          summary: "Matched TXShare cooperative AI modernization RFP (91 fit score).",
+          summary:
+            "Matched TXShare cooperative AI modernization RFP (91 fit score).",
         },
         {
           template: "rfp_amendment_monitor",
           action: "recheck_rfp_notices",
           ranAt: isoOffsetHours(-4),
-          summary: "Flagged Amendment A2 introducing mandatory human approval & audit receipts.",
+          summary:
+            "Flagged Amendment A2 introducing mandatory human approval & audit receipts.",
         },
         {
           template: "rfp_evidence_monitor",
           action: "collect_rfp_notice_evidence",
           ranAt: isoOffsetHours(-4),
-          summary: "Collected 3/4 evidence packets including AI Governance Spec.",
+          summary:
+            "Collected 3/4 evidence packets including AI Governance Spec.",
         },
       ],
       summary:
         "Regional cooperative procurement for AI-assisted citizen intake, permitting triage, and governed workflow automation across 230+ North Texas municipalities and agencies.",
+      orderIndex: 101,
     },
   ];
 
@@ -789,12 +908,15 @@ function createInitialStore(): InternalStore {
       rfpId: "RFP-SAM-0419",
       noticeId: "SAM-15F06726R-0042",
       rfpTitle: "SAM.gov Law Enforcement Training LMS Modernization",
-      agency: "U.S. Dept. of Justice — FLETC / Law Enforcement Training Division",
+      agency:
+        "U.S. Dept. of Justice — FLETC / Law Enforcement Training Division",
       estimatedValueUsd: 1850000,
       fitScore: 94,
       recommendation: "GO",
       status: "pending_approval",
       executiveSummary:
+        "High-conviction GO recommendation. Our academy roll-call, CEU credential vault, and automated POST audit pack architecture satisfies 94% of PWS technical requirements out of the box. Amendment 0002 raises the CJIS v5.9.5 bar, which narrows the competitive field and favors disciplined cloud engineering.",
+      initialExecutiveSummary:
         "High-conviction GO recommendation. Our academy roll-call, CEU credential vault, and automated POST audit pack architecture satisfies 94% of PWS technical requirements out of the box. Amendment 0002 raises the CJIS v5.9.5 bar, which narrows the competitive field and favors disciplined cloud engineering.",
       winThemes: [
         "Turnkey CJIS v5.9.5 & FIPS 140-3 readiness with immutable officer training receipts",
@@ -807,8 +929,11 @@ function createInitialStore(): InternalStore {
       ],
       estimatedBidEffortHours: 64,
       proposedCaptureLead: "M. Alvarez (GovCon Capture Director)",
+      wasEdited: false,
+      generationSource: "deterministic-fallback",
       createdAt: isoOffsetHours(-3),
       createdBy: "amos-rfp-research-agent",
+      orderIndex: 202,
     },
     {
       id: "BRIEF-2026-102",
@@ -822,6 +947,8 @@ function createInitialStore(): InternalStore {
       status: "pending_approval",
       executiveSummary:
         "CONDITIONAL GO pending partner attorney bar attestation. Clarification #1 explicitly permits pairing outside counsel with automated FOIA intake/redaction QA tooling, yielding a 40% margin advantage under the $285/hr blended rate cap.",
+      initialExecutiveSummary:
+        "CONDITIONAL GO pending partner attorney bar attestation. Clarification #1 explicitly permits pairing outside counsel with automated FOIA intake/redaction QA tooling, yielding a 40% margin advantage under the $285/hr blended rate cap.",
       winThemes: [
         "Combined statutory legal audit + automated FOIA SLA bottleneck diagnostics",
         "Fixed-milestone delivery in 95 days (25 days faster than county ceiling)",
@@ -833,8 +960,11 @@ function createInitialStore(): InternalStore {
       ],
       estimatedBidEffortHours: 36,
       proposedCaptureLead: "D. Patel (Legal & Municipal Practice Lead)",
+      wasEdited: false,
+      generationSource: "deterministic-fallback",
       createdAt: isoOffsetHours(-4),
       createdBy: "amos-rfp-research-agent",
+      orderIndex: 201,
     },
   ];
 
@@ -851,6 +981,7 @@ function createInitialStore(): InternalStore {
       checksum: makeChecksum("RCPT-AMOS-1004|BRIEF-2026-101|pending_approval"),
       details:
         "Compiled Go/No-Go brief (94 fit, $1.85M) and parked in Principal Approval Queue. Zero external submission or bid spend committed.",
+      orderIndex: 904,
     },
     {
       id: "RCPT-AMOS-1003",
@@ -858,12 +989,14 @@ function createInitialStore(): InternalStore {
       actor: "amos-rfp-amendment-agent",
       action: "recheck_rfp_notices",
       targetId: "RFP-REG-0107",
-      targetTitle: "Regional Agency AI Workflow & Citizen Intake Modernization",
+      targetTitle:
+        "Regional Agency AI Workflow & Citizen Intake Modernization",
       governanceStatus: "auto_executed_readonly",
       amosTemplate: "rfp_amendment_monitor",
       checksum: makeChecksum("RCPT-AMOS-1003|RFP-REG-0107|AMD-0107-01"),
       details:
         "Detected Amendment A2 (HIGH impact): added Section 4.8 mandatory human approval & audit receipt requirement.",
+      orderIndex: 903,
     },
     {
       id: "RCPT-AMOS-1002",
@@ -877,6 +1010,7 @@ function createInitialStore(): InternalStore {
       checksum: makeChecksum("RCPT-AMOS-1002|BRIEF-2026-102|pending_approval"),
       details:
         "Compiled CONDITIONAL_GO brief (83 fit, $640K) and parked in Principal Approval Queue awaiting sign-off.",
+      orderIndex: 902,
     },
     {
       id: "RCPT-AMOS-1001",
@@ -890,53 +1024,7 @@ function createInitialStore(): InternalStore {
       checksum: makeChecksum("RCPT-AMOS-1001|RFP-SAM-0419|EV-0419-2"),
       details:
         "Downloaded & SHA-256 hashed Amendment_0002_CJIS_Addendum.pdf (640 KB); extracted 2 compliance requirements.",
-    },
-  ];
-
-  const templates: AmosTemplateDescriptor[] = [
-    {
-      id: "rfp_opportunity_monitor",
-      action: "poll_rfp_search",
-      label: "Opportunity Radar Monitor",
-      cadence: "Every 6h · Deterministic Poll",
-      description:
-        "Queries SAM.gov, state, municipal, and cooperative portals across target NAICS codes and scores fit (0–100).",
-      governanceMode: "read_only_automated",
-      lastRunAt: isoOffsetHours(-1),
-      runsCount: 42,
-    },
-    {
-      id: "rfp_amendment_monitor",
-      action: "recheck_rfp_notices",
-      label: "Amendment & Delta Watcher",
-      cadence: "Every 2h · Diff Check",
-      description:
-        "Re-checks tracked solicitations for Q&A addenda, scope mutations, wage updates, and deadline shifts.",
-      governanceMode: "read_only_automated",
-      lastRunAt: isoOffsetHours(-1),
-      runsCount: 118,
-    },
-    {
-      id: "rfp_evidence_monitor",
-      action: "collect_rfp_notice_evidence",
-      label: "Attachment & SOW Evidence Collector",
-      cadence: "On Delta / On Demand",
-      description:
-        "Ingests SOW, PWS, pricing workbooks, and bonding exhibits; computes SHA-256 digests and extracts compliance clauses.",
-      governanceMode: "read_only_automated",
-      lastRunAt: isoOffsetHours(-4),
-      runsCount: 67,
-    },
-    {
-      id: "rfp_research_dispatch",
-      action: "dispatch_rfp_research",
-      label: "Go/No-Go Research Dispatcher",
-      cadence: "Human-Gated Dispatch",
-      description:
-        "Synthesizes capture strategy, win themes, effort estimate, and compliance risks into a brief parked in Principal Approval Queue.",
-      governanceMode: "queues_human_approval",
-      lastRunAt: isoOffsetHours(-3),
-      runsCount: 19,
+      orderIndex: 901,
     },
   ];
 
@@ -944,67 +1032,46 @@ function createInitialStore(): InternalStore {
     rfps,
     briefs,
     receipts,
-    templates,
-    discoveryCursor: 0,
-    seq: 1005,
+    templates: buildCleanTemplates(true),
   };
 }
 
-const globalForStore = globalThis as typeof globalThis & {
-  __amosRfpRadarStore?: InternalStore;
-};
-
-function getStore(): InternalStore {
-  if (!globalForStore.__amosRfpRadarStore) {
-    globalForStore.__amosRfpRadarStore = createInitialStore();
-  }
-  return globalForStore.__amosRfpRadarStore;
+function sortByOrderDesc<T extends { orderIndex?: number; createdAt?: string; timestamp?: string }>(
+  items: T[]
+): T[] {
+  return [...items].sort((a, b) => {
+    const ao = a.orderIndex ?? 0;
+    const bo = b.orderIndex ?? 0;
+    if (bo !== ao) return bo - ao;
+    const at = a.createdAt ?? a.timestamp ?? "";
+    const bt = b.createdAt ?? b.timestamp ?? "";
+    return bt.localeCompare(at);
+  });
 }
 
-export function resetStore(): WorkspaceState {
-  globalForStore.__amosRfpRadarStore = createInitialStore();
-  return getWorkspaceState();
-}
-
-function nextId(prefix: string): string {
-  const store = getStore();
-  store.seq += 1;
-  return `${prefix}-${store.seq}`;
-}
-
-function appendReceipt(
-  input: Omit<OperationReceipt, "id" | "timestamp" | "checksum">
-): OperationReceipt {
-  const store = getStore();
-  const id = nextId("RCPT-AMOS");
-  const timestamp = new Date().toISOString();
-  const receipt: OperationReceipt = {
-    id,
-    timestamp,
-    ...input,
-    checksum: makeChecksum(
-      `${id}|${timestamp}|${input.action}|${input.targetId}|${input.governanceStatus}`
-    ),
+function buildBriefApprovalPayload(brief: GoNoGoBrief): Record<string, unknown> {
+  return {
+    briefId: brief.id,
+    rfpId: brief.rfpId,
+    noticeId: brief.noticeId,
+    rfpTitle: brief.rfpTitle,
+    agency: brief.agency,
+    estimatedValueUsd: brief.estimatedValueUsd,
+    fitScore: brief.fitScore,
+    recommendation: brief.recommendation,
+    executiveSummary: brief.executiveSummary,
+    winThemes: brief.winThemes,
+    complianceRisks: brief.complianceRisks,
+    estimatedBidEffortHours: brief.estimatedBidEffortHours,
+    proposedCaptureLead: brief.proposedCaptureLead,
   };
-  store.receipts.unshift(receipt);
-  if (store.receipts.length > 80) {
-    store.receipts = store.receipts.slice(0, 80);
-  }
-  return receipt;
 }
 
-function bumpTemplateRun(templateId: AmosTemplateDescriptor["id"]): void {
-  const store = getStore();
-  const tpl = store.templates.find((t) => t.id === templateId);
-  if (tpl) {
-    tpl.lastRunAt = new Date().toISOString();
-    tpl.runsCount += 1;
-  }
-}
-
-export function computeKpis(): WorkspaceKpis {
-  const store = getStore();
-  const activeRfps = store.rfps.filter((r) => r.stage !== "archived_no_go");
+function computeKpisFromLists(
+  rfps: RfpOpportunity[],
+  briefs: GoNoGoBrief[]
+): WorkspaceKpis {
+  const activeRfps = rfps.filter((r) => r.stage !== "archived_no_go");
   const openAmendmentsFlagged = activeRfps.reduce(
     (sum, r) => sum + r.amendments.filter((a) => !a.acknowledged).length,
     0
@@ -1019,10 +1086,10 @@ export function computeKpis(): WorkspaceKpis {
           activeRfps.reduce((sum, r) => sum + r.fitScore, 0) / activeRfps.length
         )
       : 0;
-  const briefsAwaitingApproval = store.briefs.filter(
+  const briefsAwaitingApproval = briefs.filter(
     (b) => b.status === "pending_approval"
   ).length;
-  const dispatchedBids = store.briefs.filter(
+  const dispatchedBids = briefs.filter(
     (b) => b.status === "approved_dispatched"
   ).length;
 
@@ -1047,16 +1114,258 @@ export function computeKpis(): WorkspaceKpis {
   };
 }
 
-export function getWorkspaceState(filters?: {
-  jurisdiction?: string | null;
-  minFit?: number | null;
-  stage?: string | null;
-  search?: string | null;
-  onlyAmendments?: boolean;
-}): WorkspaceState {
-  const store = getStore();
-  let rfps = store.rfps;
+/**
+ * Pure ephemeral preview state for initial SSR render when no cookie exists yet.
+ * Never mutates or shares global RAM.
+ */
+export function createEphemeralSeedState(): WorkspaceState {
+  const { rfps, briefs, receipts, templates } = buildSeedFixtures();
+  const generatedAtMs = Date.now();
+  const defaultDeadlineDate = new Date(generatedAtMs + 21 * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  return {
+    mode: "sandbox",
+    rfps,
+    briefs,
+    receipts,
+    templates,
+    kpis: computeKpisFromLists(rfps, briefs),
+    generatedAtMs,
+    defaultDeadlineDate,
+  };
+}
 
+const inFlightInits = new Map<string, Promise<void>>();
+
+export async function ensureOrgInitialized(
+  orgId: string,
+  tenantId?: string
+): Promise<void> {
+  await ensureAppSchema();
+  const db = getDb();
+
+  const existing = inFlightInits.get(orgId);
+  if (existing) {
+    await existing;
+    return;
+  }
+
+  const initPromise = (async () => {
+    const meta = await db.withOrg(orgId, (ctx) =>
+      ctx.getRecord<RfpOrgMeta>(COLLECTION_META, "state")
+    );
+    if (meta?.initialized) {
+      return;
+    }
+
+    const shouldSeedSandbox =
+      isSandboxOrgId(orgId) || orgId === "org_demo_sandbox";
+
+    if (!shouldSeedSandbox) {
+      const cleanTemplates = buildCleanTemplates(false);
+      await db.withOrg(orgId, async (ctx) => {
+        for (const tpl of cleanTemplates) {
+          await ctx.putRecord(COLLECTION_TEMPLATES, tpl.id, tpl);
+        }
+        await ctx.putRecord<RfpOrgMeta>(COLLECTION_META, "state", {
+          initialized: true,
+          seq: 1005,
+          discoveryCursor: 0,
+        });
+      });
+      return;
+    }
+
+    const { rfps, briefs, receipts, templates } = buildSeedFixtures();
+    const resolvedTenantId = tenantId ?? orgId;
+
+    // Persist canonical OperationReceiptV2 entries for seeded audit history
+    for (const entry of receipts) {
+      const opReceipt = createOperationReceiptV2({
+        receiptId: `${entry.id}_${orgId.slice(-8).replace(/[^a-zA-Z0-9]/g, "")}`,
+        orgId,
+        tenantId: resolvedTenantId,
+        actor: entry.actor,
+        operation: `rfp.${entry.action}`,
+        intent: {
+          summary: entry.details,
+          scope_classification:
+            entry.governanceStatus === "auto_executed_readonly"
+              ? "read_only"
+              : "data_modifying",
+        },
+        guardrails: [
+          "principal_approval_gate",
+          "no_autonomous_bid_submission",
+          "amos_receipt_v2",
+        ],
+        validation: [
+          {
+            id: "sandbox_seed_verified",
+            status: "passed",
+            detail: `Seeded event ${entry.id} (${entry.amosTemplate})`,
+          },
+        ],
+        inputs: {
+          targetId: entry.targetId,
+          targetTitle: entry.targetTitle,
+          amosTemplate: entry.amosTemplate,
+        },
+        outputs: {
+          governanceStatus: entry.governanceStatus,
+        },
+        resultSummary: entry.details,
+        createdAt: entry.timestamp,
+      });
+      await persistAndEmitReceipt(db, opReceipt);
+      entry.receiptHash = opReceipt.receipt_hash;
+      entry.checksum = `sha256-${opReceipt.receipt_hash.slice(0, 14)}`;
+    }
+
+    // Create canonical pending ApprovalRequestRecords for the 2 seeded Go/No-Go briefs
+    for (const brief of briefs) {
+      const created = await createApprovalRequest(db, {
+        id: brief.id,
+        orgId,
+        tenantId: resolvedTenantId,
+        appSlug: APP_SLUG,
+        title: `Go/No-Go Brief (${brief.recommendation}): ${brief.rfpTitle}`,
+        summary: brief.executiveSummary,
+        actionType: "go_nogo_brief",
+        scopeClassification: "data_modifying",
+        requestedBy: brief.createdBy,
+        targetRef: brief.rfpId,
+        payload: buildBriefApprovalPayload(brief),
+        guardrails: [
+          "principal_approval_gate",
+          "no_autonomous_bid_submission",
+        ],
+      });
+      brief.receiptId = created.receipt.receipt_id;
+      brief.receiptHash = created.receipt.receipt_hash;
+    }
+
+    await db.withOrg(orgId, async (ctx) => {
+      for (const rfp of rfps) {
+        await ctx.putRecord(COLLECTION_RFPS, rfp.id, rfp);
+      }
+      for (const brief of briefs) {
+        await ctx.putRecord(COLLECTION_BRIEFS, brief.id, brief);
+      }
+      for (const rcpt of receipts) {
+        await ctx.putRecord(COLLECTION_RECEIPTS, rcpt.id, rcpt);
+      }
+      for (const tpl of templates) {
+        await ctx.putRecord(COLLECTION_TEMPLATES, tpl.id, tpl);
+      }
+      await ctx.putRecord<RfpOrgMeta>(COLLECTION_META, "state", {
+        initialized: true,
+        seq: 1005,
+        discoveryCursor: 0,
+      });
+    });
+  })();
+
+  inFlightInits.set(orgId, initPromise);
+  try {
+    await initPromise;
+  } finally {
+    inFlightInits.delete(orgId);
+  }
+}
+
+async function allocateSeq(
+  orgId: string,
+  count = 1
+): Promise<{ seq: number; meta: RfpOrgMeta }> {
+  const db = getDb();
+  return db.withOrg(orgId, async (ctx) => {
+    const meta = (await ctx.getRecord<RfpOrgMeta>(COLLECTION_META, "state")) ?? {
+      initialized: true,
+      seq: 1005,
+      discoveryCursor: 0,
+    };
+    const start = meta.seq + 1;
+    meta.seq += count;
+    await ctx.putRecord(COLLECTION_META, "state", meta);
+    return { seq: start, meta };
+  });
+}
+
+async function bumpTemplateInOrg(
+  orgId: string,
+  templateId: AmosTemplateDescriptor["id"]
+): Promise<void> {
+  const db = getDb();
+  await db.withOrg(orgId, async (ctx) => {
+    const existing = await ctx.getRecord<AmosTemplateDescriptor>(
+      COLLECTION_TEMPLATES,
+      templateId
+    );
+    if (existing) {
+      await ctx.putRecord(COLLECTION_TEMPLATES, templateId, {
+        ...existing,
+        lastRunAt: new Date().toISOString(),
+        runsCount: existing.runsCount + 1,
+      });
+    }
+  });
+}
+
+async function readOrgDomainLists(orgId: string): Promise<{
+  rfps: RfpOpportunity[];
+  briefs: GoNoGoBrief[];
+  receipts: OperationReceipt[];
+  templates: AmosTemplateDescriptor[];
+}> {
+  const db = getDb();
+  const raw = await db.withOrg(orgId, async (ctx) => {
+    const [rfps, briefs, receipts, templates] = await Promise.all([
+      ctx.listRecords<RfpOpportunity>(COLLECTION_RFPS, { limit: 500 }),
+      ctx.listRecords<GoNoGoBrief>(COLLECTION_BRIEFS, { limit: 500 }),
+      ctx.listRecords<OperationReceipt>(COLLECTION_RECEIPTS, { limit: 500 }),
+      ctx.listRecords<AmosTemplateDescriptor>(COLLECTION_TEMPLATES, {
+        limit: 20,
+      }),
+    ]);
+    return { rfps, briefs, receipts, templates };
+  });
+
+  return {
+    rfps: sortByOrderDesc(raw.rfps),
+    briefs: sortByOrderDesc(raw.briefs),
+    receipts: sortByOrderDesc(raw.receipts),
+    templates: sortByOrderDesc(raw.templates),
+  };
+}
+
+export async function computeKpis(orgId: string): Promise<WorkspaceKpis> {
+  await ensureOrgInitialized(orgId);
+  const { rfps, briefs } = await readOrgDomainLists(orgId);
+  return computeKpisFromLists(rfps, briefs);
+}
+
+export async function getWorkspaceState(
+  orgId: string,
+  filters?: {
+    jurisdiction?: string | null;
+    minFit?: number | null;
+    stage?: string | null;
+    search?: string | null;
+    onlyAmendments?: boolean;
+  }
+): Promise<WorkspaceState> {
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+  const [{ rfps: allRfps, briefs, receipts, templates }, approvals, operationReceipts] =
+    await Promise.all([
+      readOrgDomainLists(orgId),
+      listApprovalRequests(db, orgId, { limit: 100 }),
+      listReceipts(db, orgId, { limit: 100 }),
+    ]);
+
+  let rfps = [...allRfps];
   if (filters) {
     if (filters.jurisdiction && filters.jurisdiction !== "all") {
       rfps = rfps.filter((r) => r.jurisdiction === filters.jurisdiction);
@@ -1089,11 +1398,14 @@ export function getWorkspaceState(filters?: {
     .slice(0, 10);
 
   return {
-    rfps: structuredClone(rfps),
-    briefs: structuredClone(store.briefs),
-    receipts: structuredClone(store.receipts),
-    templates: structuredClone(store.templates),
-    kpis: computeKpis(),
+    orgId,
+    rfps,
+    briefs,
+    receipts,
+    approvals,
+    operationReceipts,
+    templates,
+    kpis: computeKpisFromLists(allRfps, briefs),
     generatedAtMs,
     defaultDeadlineDate,
   };
@@ -1115,12 +1427,19 @@ export interface AddSolicitationInput {
   actor?: string;
 }
 
-export function addSolicitation(input: AddSolicitationInput): {
+export async function addSolicitation(
+  ctx: RfpOrgContext,
+  input: AddSolicitationInput
+): Promise<{
   rfp: RfpOpportunity;
   receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
   kpis: WorkspaceKpis;
-} {
-  const store = getStore();
+}> {
+  const { orgId } = ctx;
+  const tenantId = ctx.tenantId ?? orgId;
+  await ensureOrgInitialized(orgId, tenantId);
+
   const title = input.title?.trim();
   const agency = input.agency?.trim();
   const naicsCode = input.naicsCode?.trim();
@@ -1134,16 +1453,18 @@ export function addSolicitation(input: AddSolicitationInput): {
     throw new Error("estimatedValueUsd must be a positive number.");
   }
 
+  const db = getDb();
+  const { seq } = await allocateSeq(orgId, 2);
   const fitScore = Math.max(
     0,
     Math.min(100, Math.round(Number(input.fitScore ?? 80)))
   );
   const jurisdiction: Jurisdiction = input.jurisdiction ?? "federal";
   const now = new Date().toISOString();
-  const id = nextId("RFP-TRK");
+  const id = `RFP-TRK-${seq}`;
   const noticeId =
     input.noticeId?.trim() ||
-    `${jurisdiction.toUpperCase().slice(0, 3)}-2026-${store.seq}`;
+    `${jurisdiction.toUpperCase().slice(0, 3)}-2026-${seq}`;
   const responseDeadline =
     input.responseDeadline && !Number.isNaN(Date.parse(input.responseDeadline))
       ? new Date(input.responseDeadline).toISOString()
@@ -1165,7 +1486,7 @@ export function addSolicitation(input: AddSolicitationInput): {
     fitScore,
     fitRationale: [
       `Tracked under NAICS ${naicsCode} with initial capability score ${fitScore}/100`,
-      `Registered for deterministic amendment diffing & evidence packet hashing`,
+      "Registered for deterministic amendment diffing & evidence packet hashing",
     ],
     responseDeadline,
     stage: "monitoring",
@@ -1206,46 +1527,111 @@ export function addSolicitation(input: AddSolicitationInput): {
     summary:
       input.summary?.trim() ||
       `Tracked ${jurisdiction} solicitation issued by ${agency} under NAICS ${naicsCode}.`,
+    orderIndex: seq,
   };
 
-  store.rfps.unshift(rfp);
-  bumpTemplateRun("rfp_opportunity_monitor");
+  const actor = input.actor?.trim() || ctx.actor?.trim() || "capture-operator";
+  const details = `Registered ${rfp.noticeId} (${rfp.agency}, NAICS ${rfp.naicsCode}, $${rfp.estimatedValueUsd.toLocaleString()}, fit ${rfp.fitScore}).`;
 
-  const receipt = appendReceipt({
-    actor: input.actor || "capture-operator",
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId,
+    actor,
+    operation: "rfp.notice.tracked",
+    intent: {
+      summary: details,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["tenant_rls_isolation", "amos_receipt_v2"],
+    validation: [
+      {
+        id: "solicitation_valid",
+        status: "passed",
+        detail: `${rfp.noticeId} (${rfp.naicsCode})`,
+      },
+    ],
+    inputs: {
+      title: rfp.title,
+      agency: rfp.agency,
+      naicsCode: rfp.naicsCode,
+      estimatedValueUsd: rfp.estimatedValueUsd,
+    },
+    outputs: {
+      rfpId: rfp.id,
+      noticeId: rfp.noticeId,
+      stage: rfp.stage,
+    },
+    resultSummary: details,
+    createdAt: now,
+  });
+
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  const receipt: OperationReceipt = {
+    id: operationReceipt.receipt_id,
+    timestamp: now,
+    actor,
     action: "track_rfp_notice",
     targetId: rfp.id,
     targetTitle: rfp.title,
     governanceStatus: "auto_executed_readonly",
     amosTemplate: "rfp_opportunity_monitor",
-    details: `Registered ${rfp.noticeId} (${rfp.agency}, NAICS ${rfp.naicsCode}, $${rfp.estimatedValueUsd.toLocaleString()}, fit ${rfp.fitScore}).`,
-  });
-
-  return {
-    rfp: structuredClone(rfp),
-    receipt,
-    kpis: computeKpis(),
+    checksum: `sha256-${operationReceipt.receipt_hash.slice(0, 14)}`,
+    receiptHash: operationReceipt.receipt_hash,
+    details,
+    orderIndex: seq + 1,
   };
+
+  await db.withOrg(orgId, async (orgCtx) => {
+    await orgCtx.putRecord(COLLECTION_RFPS, rfp.id, rfp);
+    await orgCtx.putRecord(COLLECTION_RECEIPTS, receipt.id, receipt);
+  });
+  await bumpTemplateInOrg(orgId, "rfp_opportunity_monitor");
+
+  const kpis = await computeKpis(orgId);
+  return { rfp, receipt, operationReceipt, kpis };
 }
 
-export function runPollRfpSearch(actor = "amos-opportunity-monitor"): {
+export async function runPollRfpSearch(
+  ctx: RfpOrgContext,
+  actorOverride?: string
+): Promise<{
   discoveredRfp?: RfpOpportunity;
   refreshedCount: number;
   receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
   kpis: WorkspaceKpis;
-} {
-  const store = getStore();
-  const now = new Date().toISOString();
-  bumpTemplateRun("rfp_opportunity_monitor");
+}> {
+  const { orgId } = ctx;
+  const tenantId = ctx.tenantId ?? orgId;
+  await ensureOrgInitialized(orgId, tenantId);
 
-  if (store.discoveryCursor < DISCOVERY_POOL.length) {
-    const candidate = DISCOVERY_POOL[store.discoveryCursor];
-    store.discoveryCursor += 1;
-    const alreadyExists = store.rfps.some((r) => r.noticeId === candidate.noticeId);
+  const db = getDb();
+  const actor =
+    actorOverride?.trim() || ctx.actor?.trim() || "amos-opportunity-monitor";
+  const now = new Date().toISOString();
+
+  const { seq, meta } = await allocateSeq(orgId, 2);
+  const { rfps } = await readOrgDomainLists(orgId);
+
+  let discoveredRfp: RfpOpportunity | undefined;
+  if (meta.discoveryCursor < DISCOVERY_POOL.length) {
+    const candidate = DISCOVERY_POOL[meta.discoveryCursor];
+    const nextCursor = meta.discoveryCursor + 1;
+    await db.withOrg(orgId, async (orgCtx) => {
+      const currentMeta =
+        (await orgCtx.getRecord<RfpOrgMeta>(COLLECTION_META, "state")) ?? meta;
+      await orgCtx.putRecord<RfpOrgMeta>(COLLECTION_META, "state", {
+        ...currentMeta,
+        discoveryCursor: nextCursor,
+      });
+    });
+
+    const alreadyExists = rfps.some((r) => r.noticeId === candidate.noticeId);
     if (!alreadyExists) {
-      const discovered: RfpOpportunity = {
+      discoveredRfp = {
         ...structuredClone(candidate),
-        responseDeadline: isoOffsetDays(24 + store.discoveryCursor * 3),
+        responseDeadline: isoOffsetDays(24 + nextCursor * 3),
         lastCheckedAt: now,
         templateHistory: [
           {
@@ -1255,72 +1641,125 @@ export function runPollRfpSearch(actor = "amos-opportunity-monitor"): {
             summary: `Auto-discovered ${candidate.noticeId} via deterministic NAICS search poll.`,
           },
         ],
-      };
-      store.rfps.unshift(discovered);
-      const receipt = appendReceipt({
-        actor,
-        action: "poll_rfp_search",
-        targetId: discovered.id,
-        targetTitle: discovered.title,
-        governanceStatus: "auto_executed_readonly",
-        amosTemplate: "rfp_opportunity_monitor",
-        details: `Discovered new solicitation ${discovered.noticeId} (${discovered.agency}, $${discovered.estimatedValueUsd.toLocaleString()}, fit ${discovered.fitScore}/100).`,
-      });
-      return {
-        discoveredRfp: structuredClone(discovered),
-        refreshedCount: store.rfps.length,
-        receipt,
-        kpis: computeKpis(),
+        orderIndex: seq,
       };
     }
   }
 
-  for (const rfp of store.rfps) {
-    rfp.lastCheckedAt = now;
-  }
+  const details = discoveredRfp
+    ? `Discovered new solicitation ${discoveredRfp.noticeId} (${discoveredRfp.agency}, $${discoveredRfp.estimatedValueUsd.toLocaleString()}, fit ${discoveredRfp.fitScore}/100).`
+    : `Polled SAM.gov, state, and municipal feeds across ${rfps.length} active notices. No net-new unindexed solicitations found.`;
 
-  const receipt = appendReceipt({
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId,
     actor,
-    action: "poll_rfp_search",
-    targetId: "RADAR-ALL",
-    targetTitle: `All ${store.rfps.length} Tracked Solicitations`,
-    governanceStatus: "auto_executed_readonly",
-    amosTemplate: "rfp_opportunity_monitor",
-    details: `Polled SAM.gov, state, and municipal feeds across ${store.rfps.length} active notices. No net-new unindexed solicitations found.`,
+    operation: "rfp.radar.polled",
+    intent: {
+      summary: details,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["deterministic_poll", "amos_receipt_v2"],
+    validation: [
+      {
+        id: "radar_poll_completed",
+        status: "passed",
+        detail: discoveredRfp
+          ? `Discovered ${discoveredRfp.id}`
+          : `Refreshed ${rfps.length} notices`,
+      },
+    ],
+    inputs: {
+      trackedCount: rfps.length,
+    },
+    outputs: {
+      discoveredRfpId: discoveredRfp?.id ?? null,
+      refreshedCount: discoveredRfp ? rfps.length + 1 : rfps.length,
+    },
+    resultSummary: details,
+    createdAt: now,
   });
 
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  const receipt: OperationReceipt = {
+    id: operationReceipt.receipt_id,
+    timestamp: now,
+    actor,
+    action: "poll_rfp_search",
+    targetId: discoveredRfp ? discoveredRfp.id : "RADAR-ALL",
+    targetTitle: discoveredRfp
+      ? discoveredRfp.title
+      : `All ${rfps.length} Tracked Solicitations`,
+    governanceStatus: "auto_executed_readonly",
+    amosTemplate: "rfp_opportunity_monitor",
+    checksum: `sha256-${operationReceipt.receipt_hash.slice(0, 14)}`,
+    receiptHash: operationReceipt.receipt_hash,
+    details,
+    orderIndex: seq + 1,
+  };
+
+  await db.withOrg(orgId, async (orgCtx) => {
+    if (discoveredRfp) {
+      await orgCtx.putRecord(COLLECTION_RFPS, discoveredRfp.id, discoveredRfp);
+    } else {
+      for (const rfp of rfps) {
+        await orgCtx.putRecord(COLLECTION_RFPS, rfp.id, {
+          ...rfp,
+          lastCheckedAt: now,
+        });
+      }
+    }
+    await orgCtx.putRecord(COLLECTION_RECEIPTS, receipt.id, receipt);
+  });
+  await bumpTemplateInOrg(orgId, "rfp_opportunity_monitor");
+
+  const kpis = await computeKpis(orgId);
   return {
-    refreshedCount: store.rfps.length,
+    discoveredRfp,
+    refreshedCount: discoveredRfp ? rfps.length + 1 : rfps.length,
     receipt,
-    kpis: computeKpis(),
+    operationReceipt,
+    kpis,
   };
 }
 
-export function recheckRfpNotice(
+export async function recheckRfpNotice(
+  ctx: RfpOrgContext,
   rfpId: string,
-  actor = "amos-amendment-monitor"
-): {
+  actorOverride?: string
+): Promise<{
   rfp: RfpOpportunity;
   newAmendment?: AmendmentRecord;
   receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
   kpis: WorkspaceKpis;
-} {
-  const store = getStore();
-  const rfp = store.rfps.find((r) => r.id === rfpId);
+}> {
+  const { orgId } = ctx;
+  const tenantId = ctx.tenantId ?? orgId;
+  await ensureOrgInitialized(orgId, tenantId);
+
+  const db = getDb();
+  const rfp = await db.withOrg(orgId, (orgCtx) =>
+    orgCtx.getRecord<RfpOpportunity>(COLLECTION_RFPS, rfpId)
+  );
   if (!rfp) {
     throw new Error(`RFP not found: ${rfpId}`);
   }
 
+  const { seq } = await allocateSeq(orgId, 2);
   const now = new Date().toISOString();
-  rfp.lastCheckedAt = now;
-  bumpTemplateRun("rfp_amendment_monitor");
+  const actor =
+    actorOverride?.trim() || ctx.actor?.trim() || "amos-amendment-monitor";
 
   let newAmendment: AmendmentRecord | undefined;
-  // If this notice has no unreviewed amendment yet, deterministically verify and surface a realistic Q&A/clarification delta on first recheck if amendments < 2
+  const updatedAmendments = [...rfp.amendments];
+  let hasUnreviewedAmendment = rfp.hasUnreviewedAmendment;
+
   if (!rfp.hasUnreviewedAmendment && rfp.amendments.length < 2) {
     const nextNum = rfp.amendments.length + 1;
     newAmendment = {
-      id: nextId("AMD"),
+      id: `AMD-${seq}`,
       amendmentNumber: `Addendum #${nextNum + 1}`,
       issuedAt: now,
       summary: `Portal diff detected updated vendor Q&A matrix and clarified submission packaging checklist for ${rfp.noticeId}.`,
@@ -1328,50 +1767,102 @@ export function recheckRfpNotice(
       deadlineShiftDays: 2,
       acknowledged: false,
     };
-    rfp.amendments.unshift(newAmendment);
-    rfp.hasUnreviewedAmendment = true;
+    updatedAmendments.unshift(newAmendment);
+    hasUnreviewedAmendment = true;
   }
 
   const summaryMsg = newAmendment
     ? `Detected ${newAmendment.amendmentNumber} (${newAmendment.impactLevel.toUpperCase()} impact) on ${rfp.noticeId}.`
-    : `Verified ${rfp.noticeId} against ${rfp.sourcePortal}: amendment state current (${rfp.amendments.length} recorded).`;
+    : `Verified ${rfp.noticeId} against ${rfp.sourcePortal}: amendment state current (${updatedAmendments.length} recorded).`;
 
-  rfp.templateHistory.unshift({
-    template: "rfp_amendment_monitor",
-    action: "recheck_rfp_notices",
-    ranAt: now,
-    summary: summaryMsg,
+  const updatedRfp: RfpOpportunity = {
+    ...rfp,
+    amendments: updatedAmendments,
+    hasUnreviewedAmendment,
+    lastCheckedAt: now,
+    templateHistory: [
+      {
+        template: "rfp_amendment_monitor",
+        action: "recheck_rfp_notices",
+        ranAt: now,
+        summary: summaryMsg,
+      },
+      ...rfp.templateHistory,
+    ],
+  };
+
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId,
+    actor,
+    operation: "rfp.amendments.rechecked",
+    intent: {
+      summary: summaryMsg,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["amendment_delta_monitor", "amos_receipt_v2"],
+    validation: [
+      {
+        id: "notice_exists",
+        status: "passed",
+        detail: `${updatedRfp.id} (${updatedRfp.noticeId})`,
+      },
+    ],
+    inputs: { rfpId: updatedRfp.id },
+    outputs: {
+      newAmendmentId: newAmendment?.id ?? null,
+      hasUnreviewedAmendment: updatedRfp.hasUnreviewedAmendment,
+    },
+    resultSummary: summaryMsg,
+    createdAt: now,
   });
 
-  const receipt = appendReceipt({
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  const receipt: OperationReceipt = {
+    id: operationReceipt.receipt_id,
+    timestamp: now,
     actor,
     action: "recheck_rfp_notices",
-    targetId: rfp.id,
-    targetTitle: rfp.title,
+    targetId: updatedRfp.id,
+    targetTitle: updatedRfp.title,
     governanceStatus: "auto_executed_readonly",
     amosTemplate: "rfp_amendment_monitor",
+    checksum: `sha256-${operationReceipt.receipt_hash.slice(0, 14)}`,
+    receiptHash: operationReceipt.receipt_hash,
     details: summaryMsg,
-  });
-
-  return {
-    rfp: structuredClone(rfp),
-    newAmendment,
-    receipt,
-    kpis: computeKpis(),
+    orderIndex: seq + 1,
   };
+
+  await db.withOrg(orgId, async (orgCtx) => {
+    await orgCtx.putRecord(COLLECTION_RFPS, updatedRfp.id, updatedRfp);
+    await orgCtx.putRecord(COLLECTION_RECEIPTS, receipt.id, receipt);
+  });
+  await bumpTemplateInOrg(orgId, "rfp_amendment_monitor");
+
+  const kpis = await computeKpis(orgId);
+  return { rfp: updatedRfp, newAmendment, receipt, operationReceipt, kpis };
 }
 
-export function acknowledgeAmendment(
+export async function acknowledgeAmendment(
+  ctx: RfpOrgContext,
   rfpId: string,
   amendmentId: string,
-  actor = "capture-principal"
-): {
+  actorOverride?: string
+): Promise<{
   rfp: RfpOpportunity;
   receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
   kpis: WorkspaceKpis;
-} {
-  const store = getStore();
-  const rfp = store.rfps.find((r) => r.id === rfpId);
+}> {
+  const { orgId } = ctx;
+  const tenantId = ctx.tenantId ?? orgId;
+  await ensureOrgInitialized(orgId, tenantId);
+
+  const db = getDb();
+  const rfp = await db.withOrg(orgId, (orgCtx) =>
+    orgCtx.getRecord<RfpOpportunity>(COLLECTION_RFPS, rfpId)
+  );
   if (!rfp) {
     throw new Error(`RFP not found: ${rfpId}`);
   }
@@ -1380,170 +1871,348 @@ export function acknowledgeAmendment(
     throw new Error(`Amendment not found: ${amendmentId}`);
   }
 
-  amd.acknowledged = true;
-  rfp.hasUnreviewedAmendment = rfp.amendments.some((a) => !a.acknowledged);
+  const { seq } = await allocateSeq(orgId, 1);
+  const now = new Date().toISOString();
+  const actor =
+    actorOverride?.trim() || ctx.actor?.trim() || "capture-principal";
 
-  const receipt = appendReceipt({
+  const updatedAmendments = rfp.amendments.map((a) =>
+    a.id === amendmentId ? { ...a, acknowledged: true } : a
+  );
+  const updatedRfp: RfpOpportunity = {
+    ...rfp,
+    amendments: updatedAmendments,
+    hasUnreviewedAmendment: updatedAmendments.some((a) => !a.acknowledged),
+    lastCheckedAt: now,
+  };
+
+  const details = `Principal acknowledged ${amd.amendmentNumber} (${amd.impactLevel} impact) and confirmed capture alignment.`;
+
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId,
+    actor,
+    operation: "rfp.amendment.acknowledged",
+    intent: {
+      summary: details,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["human_principal_gate", "amos_receipt_v2"],
+    validation: [
+      {
+        id: "amendment_verified",
+        status: "passed",
+        detail: `${rfp.id}/${amd.id} acknowledged`,
+      },
+    ],
+    inputs: { rfpId: rfp.id, amendmentId: amd.id },
+    outputs: {
+      acknowledged: true,
+      hasUnreviewedAmendment: updatedRfp.hasUnreviewedAmendment,
+    },
+    resultSummary: details,
+    createdAt: now,
+  });
+
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  const receipt: OperationReceipt = {
+    id: operationReceipt.receipt_id,
+    timestamp: now,
     actor,
     action: "acknowledge_amendment",
     targetId: `${rfp.id}/${amd.id}`,
     targetTitle: `${rfp.title} — ${amd.amendmentNumber}`,
     governanceStatus: "human_approved",
     amosTemplate: "human_principal_gate",
-    details: `Principal acknowledged ${amd.amendmentNumber} (${amd.impactLevel} impact) and confirmed capture alignment.`,
+    checksum: `sha256-${operationReceipt.receipt_hash.slice(0, 14)}`,
+    receiptHash: operationReceipt.receipt_hash,
+    details,
+    orderIndex: seq,
+  };
+
+  await db.withOrg(orgId, async (orgCtx) => {
+    await orgCtx.putRecord(COLLECTION_RFPS, updatedRfp.id, updatedRfp);
+    await orgCtx.putRecord(COLLECTION_RECEIPTS, receipt.id, receipt);
   });
 
-  return {
-    rfp: structuredClone(rfp),
-    receipt,
-    kpis: computeKpis(),
-  };
+  const kpis = await computeKpis(orgId);
+  return { rfp: updatedRfp, receipt, operationReceipt, kpis };
 }
 
-export function collectNoticeEvidence(
+export async function collectNoticeEvidence(
+  ctx: RfpOrgContext,
   rfpId: string,
-  actor = "amos-evidence-monitor"
-): {
+  actorOverride?: string
+): Promise<{
   rfp: RfpOpportunity;
   collectedFiles: string[];
   receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
   kpis: WorkspaceKpis;
-} {
-  const store = getStore();
-  const rfp = store.rfps.find((r) => r.id === rfpId);
+}> {
+  const { orgId } = ctx;
+  const tenantId = ctx.tenantId ?? orgId;
+  await ensureOrgInitialized(orgId, tenantId);
+
+  const db = getDb();
+  const rfp = await db.withOrg(orgId, (orgCtx) =>
+    orgCtx.getRecord<RfpOpportunity>(COLLECTION_RFPS, rfpId)
+  );
   if (!rfp) {
     throw new Error(`RFP not found: ${rfpId}`);
   }
 
+  const { seq } = await allocateSeq(orgId, 1);
   const now = new Date().toISOString();
+  const actor =
+    actorOverride?.trim() || ctx.actor?.trim() || "amos-evidence-monitor";
   const collectedFiles: string[] = [];
 
-  for (const item of rfp.evidenceChecklist) {
-    if (item.status !== "collected") {
-      item.status = "collected";
-      item.collectedAt = now;
-      item.sizeKb = item.sizeKb ?? 380 + Math.floor(item.filename.length * 14);
-      item.sha256Short = makeChecksum(`${rfp.id}|${item.filename}|${now}`).slice(
+  const updatedChecklist = rfp.evidenceChecklist.map((item) => {
+    if (item.status === "collected") return item;
+    collectedFiles.push(item.filename);
+    return {
+      ...item,
+      status: "collected" as const,
+      collectedAt: now,
+      sizeKb: item.sizeKb ?? 380 + Math.floor(item.filename.length * 14),
+      sha256Short: makeChecksum(`${rfp.id}|${item.filename}|${now}`).slice(
         7,
         19
-      );
-      item.extractedKeyPoints = [
+      ),
+      extractedKeyPoints: [
         `Ingested ${item.docType} packet from ${rfp.sourcePortal} and verified SHA-256 digest`,
         `Mapped compliance requirements into capture checklist for ${rfp.noticeId}`,
-      ];
-      collectedFiles.push(item.filename);
-    }
-  }
-
-  if (rfp.stage === "discovered" || rfp.stage === "monitoring") {
-    rfp.stage = "evidence_ready";
-  }
-  rfp.lastCheckedAt = now;
-  bumpTemplateRun("rfp_evidence_monitor");
+      ],
+    };
+  });
 
   const summaryMsg =
     collectedFiles.length > 0
       ? `Collected & hashed ${collectedFiles.length} evidence packet(s): ${collectedFiles.join(", ")}.`
-      : `All ${rfp.evidenceChecklist.length}/${rfp.evidenceChecklist.length} evidence packets already verified & hashed.`;
+      : `All ${updatedChecklist.length}/${updatedChecklist.length} evidence packets already verified & hashed.`;
 
-  rfp.templateHistory.unshift({
-    template: "rfp_evidence_monitor",
-    action: "collect_rfp_notice_evidence",
-    ranAt: now,
-    summary: summaryMsg,
+  const updatedRfp: RfpOpportunity = {
+    ...rfp,
+    evidenceChecklist: updatedChecklist,
+    stage:
+      rfp.stage === "discovered" || rfp.stage === "monitoring"
+        ? "evidence_ready"
+        : rfp.stage,
+    lastCheckedAt: now,
+    templateHistory: [
+      {
+        template: "rfp_evidence_monitor",
+        action: "collect_rfp_notice_evidence",
+        ranAt: now,
+        summary: summaryMsg,
+      },
+      ...rfp.templateHistory,
+    ],
+  };
+
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId,
+    actor,
+    operation: "rfp.evidence.collected",
+    intent: {
+      summary: summaryMsg,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["sha256_evidence_digest", "amos_receipt_v2"],
+    validation: [
+      {
+        id: "packets_hashed",
+        status: "passed",
+        detail: `${updatedChecklist.length}/${updatedChecklist.length} packets collected`,
+      },
+    ],
+    inputs: { rfpId: updatedRfp.id },
+    outputs: {
+      collectedFiles,
+      stage: updatedRfp.stage,
+    },
+    resultSummary: summaryMsg,
+    createdAt: now,
   });
 
-  const receipt = appendReceipt({
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  const receipt: OperationReceipt = {
+    id: operationReceipt.receipt_id,
+    timestamp: now,
     actor,
     action: "collect_rfp_notice_evidence",
-    targetId: rfp.id,
-    targetTitle: rfp.title,
+    targetId: updatedRfp.id,
+    targetTitle: updatedRfp.title,
     governanceStatus: "auto_executed_readonly",
     amosTemplate: "rfp_evidence_monitor",
+    checksum: `sha256-${operationReceipt.receipt_hash.slice(0, 14)}`,
+    receiptHash: operationReceipt.receipt_hash,
     details: summaryMsg,
-  });
-
-  return {
-    rfp: structuredClone(rfp),
-    collectedFiles,
-    receipt,
-    kpis: computeKpis(),
+    orderIndex: seq,
   };
+
+  await db.withOrg(orgId, async (orgCtx) => {
+    await orgCtx.putRecord(COLLECTION_RFPS, updatedRfp.id, updatedRfp);
+    await orgCtx.putRecord(COLLECTION_RECEIPTS, receipt.id, receipt);
+  });
+  await bumpTemplateInOrg(orgId, "rfp_evidence_monitor");
+
+  const kpis = await computeKpis(orgId);
+  return { rfp: updatedRfp, collectedFiles, receipt, operationReceipt, kpis };
 }
 
-export function queueGoNoGoBrief(
+export async function queueGoNoGoBrief(
+  ctx: RfpOrgContext,
   rfpId: string,
   options?: {
     proposedCaptureLead?: string;
     customNotes?: string;
     actor?: string;
   }
-): {
+): Promise<{
   brief: GoNoGoBrief;
+  approval: ApprovalRequestRecord;
   rfp: RfpOpportunity;
   receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
   kpis: WorkspaceKpis;
-} {
-  const store = getStore();
-  const rfp = store.rfps.find((r) => r.id === rfpId);
+}> {
+  const { orgId } = ctx;
+  const tenantId = ctx.tenantId ?? orgId;
+  await ensureOrgInitialized(orgId, tenantId);
+
+  const db = getDb();
+  const rfp = await db.withOrg(orgId, (orgCtx) =>
+    orgCtx.getRecord<RfpOpportunity>(COLLECTION_RFPS, rfpId)
+  );
   if (!rfp) {
     throw new Error(`RFP not found: ${rfpId}`);
   }
 
-  // If a pending brief already exists for this RFP, return it with an audit note rather than duplicating
-  const existingPending = store.briefs.find(
+  const { briefs } = await readOrgDomainLists(orgId);
+  const existingPending = briefs.find(
     (b) => b.rfpId === rfpId && b.status === "pending_approval"
   );
+
   if (existingPending) {
-    const receipt = appendReceipt({
-      actor: options?.actor || "amos-rfp-research-agent",
+    const existingApproval = await getApprovalRequest(
+      db,
+      orgId,
+      existingPending.id
+    );
+    const { seq } = await allocateSeq(orgId, 1);
+    const now = new Date().toISOString();
+    const actor =
+      options?.actor?.trim() ||
+      ctx.actor?.trim() ||
+      "amos-rfp-research-agent";
+    const details = `Brief ${existingPending.id} is already parked in pending_approval awaiting human principal sign-off.`;
+
+    const operationReceipt = createOperationReceiptV2({
+      orgId,
+      tenantId,
+      actor,
+      operation: "rfp.brief.already_queued",
+      intent: {
+        summary: details,
+        scope_classification: "read_only",
+      },
+      guardrails: ["principal_approval_gate", "no_duplicate_pending_brief"],
+      validation: [
+        {
+          id: "pending_brief_exists",
+          status: "passed",
+          detail: existingPending.id,
+        },
+      ],
+      inputs: { rfpId },
+      outputs: { briefId: existingPending.id, status: "pending_approval" },
+      resultSummary: details,
+      createdAt: now,
+    });
+    await persistAndEmitReceipt(db, operationReceipt);
+
+    const receipt: OperationReceipt = {
+      id: operationReceipt.receipt_id,
+      timestamp: now,
+      actor,
       action: "dispatch_rfp_research",
       targetId: existingPending.id,
       targetTitle: rfp.title,
       governanceStatus: "queued_for_approval",
       amosTemplate: "rfp_research_dispatch",
-      details: `Brief ${existingPending.id} is already parked in pending_approval awaiting human principal sign-off.`,
+      checksum: `sha256-${operationReceipt.receipt_hash.slice(0, 14)}`,
+      receiptHash: operationReceipt.receipt_hash,
+      details,
+      orderIndex: seq,
+    };
+
+    await db.withOrg(orgId, async (orgCtx) => {
+      await orgCtx.putRecord(COLLECTION_RECEIPTS, receipt.id, receipt);
     });
+
+    const kpis = await computeKpis(orgId);
     return {
-      brief: structuredClone(existingPending),
-      rfp: structuredClone(rfp),
+      brief: existingPending,
+      approval:
+        existingApproval ??
+        (
+          await createApprovalRequest(db, {
+            id: existingPending.id,
+            orgId,
+            tenantId,
+            appSlug: APP_SLUG,
+            title: `Go/No-Go Brief (${existingPending.recommendation}): ${rfp.title}`,
+            summary: existingPending.executiveSummary,
+            actionType: "go_nogo_brief",
+            scopeClassification: "data_modifying",
+            requestedBy: actor,
+            targetRef: rfp.id,
+            payload: buildBriefApprovalPayload(existingPending),
+          })
+        ).approval,
+      rfp,
       receipt,
-      kpis: computeKpis(),
+      operationReceipt,
+      kpis,
     };
   }
 
-  const now = new Date().toISOString();
   const collectedCount = rfp.evidenceChecklist.filter(
     (e) => e.status === "collected"
   ).length;
   const totalCount = rfp.evidenceChecklist.length;
-  const recommendation: GoNoGoBrief["recommendation"] =
+  const fallbackRecommendation: GoNoGoBrief["recommendation"] =
     rfp.fitScore >= 85
       ? "GO"
       : rfp.fitScore >= 72
         ? "CONDITIONAL_GO"
         : "NO_GO";
+  const fallbackEffortHours =
+    rfp.estimatedValueUsd >= 2000000
+      ? 72
+      : rfp.estimatedValueUsd >= 1000000
+        ? 52
+        : 32;
 
-  const brief: GoNoGoBrief = {
-    id: nextId("BRIEF-2026"),
-    rfpId: rfp.id,
-    noticeId: rfp.noticeId,
-    rfpTitle: rfp.title,
-    agency: rfp.agency,
-    estimatedValueUsd: rfp.estimatedValueUsd,
-    fitScore: rfp.fitScore,
-    recommendation,
-    status: "pending_approval", // ALWAYS parks for principal approval
+  const deterministicBrief = {
+    recommendation: fallbackRecommendation,
     executiveSummary:
       options?.customNotes?.trim() ||
-      `AMOS Research Desk compiled a ${recommendation.replace("_", " ")} brief for ${rfp.noticeId} (${rfp.agency}). Fit score ${rfp.fitScore}/100 across $${rfp.estimatedValueUsd.toLocaleString()} estimated ceiling with ${collectedCount}/${totalCount} evidence packets verified. Parked for human principal Go/No-Go authorization before committing proposal hours.`,
+      `AMOS Research Desk compiled a ${fallbackRecommendation.replace("_", " ")} brief for ${rfp.noticeId} (${rfp.agency}). Fit score ${rfp.fitScore}/100 across $${rfp.estimatedValueUsd.toLocaleString()} estimated ceiling with ${collectedCount}/${totalCount} evidence packets verified. Parked for human principal Go/No-Go authorization before committing proposal hours.`,
     winThemes: [
       ...rfp.fitRationale.slice(0, 2),
       `Verified evidence readiness (${collectedCount}/${totalCount} solicitation packets hashed)`,
     ],
     complianceRisks: [
       ...(rfp.hasUnreviewedAmendment
-        ? ["Contains unreviewed solicitation amendment requiring principal sign-off"]
+        ? [
+            "Contains unreviewed solicitation amendment requiring principal sign-off",
+          ]
         : ["All recorded amendments reviewed and reflected in capture plan"]),
       ...(collectedCount < totalCount
         ? [
@@ -1551,109 +2220,374 @@ export function queueGoNoGoBrief(
           ]
         : ["Full solicitation evidence packet verified"]),
     ],
-    estimatedBidEffortHours:
-      rfp.estimatedValueUsd >= 2000000
-        ? 72
-        : rfp.estimatedValueUsd >= 1000000
-          ? 52
-          : 32,
+    estimatedBidEffortHours: fallbackEffortHours,
+  };
+
+  let synthesized = deterministicBrief;
+  let generationSource: GoNoGoBrief["generationSource"] =
+    "deterministic-fallback";
+  let citedProcedures: string[] = [];
+
+  if (options?.customNotes?.trim()) {
+    generationSource = "custom-input";
+  } else {
+    const qwenRes = await generateWithAmosQwen<typeof deterministicBrief>({
+      appSlug: APP_SLUG,
+      taskFamily: `${APP_SLUG}.go_nogo_brief`,
+      authHeaders: ctx.authHeaders,
+      systemPrompt: [
+        "You are the AMOS GovCon & Municipal Capture Research Analyst.",
+        "Synthesize an objective Go/No-Go capture brief from the solicitation metadata and evidence checklist.",
+        'Return ONLY JSON matching {"recommendation":"GO"|"CONDITIONAL_GO"|"NO_GO","executiveSummary":string,"winThemes":string[],"complianceRisks":string[],"estimatedBidEffortHours":number}.',
+        "Never commit external bid submissions; always note human principal approval is required.",
+      ].join(" "),
+      userPrompt: JSON.stringify({
+        noticeId: rfp.noticeId,
+        title: rfp.title,
+        agency: rfp.agency,
+        jurisdiction: rfp.jurisdiction,
+        naicsCode: rfp.naicsCode,
+        setAside: rfp.setAside,
+        estimatedValueUsd: rfp.estimatedValueUsd,
+        fitScore: rfp.fitScore,
+        fitRationale: rfp.fitRationale,
+        hasUnreviewedAmendment: rfp.hasUnreviewedAmendment,
+        evidenceCollected: `${collectedCount}/${totalCount}`,
+        summary: rfp.summary,
+      }),
+      parseResponse: (rawText) => {
+        const cleaned = rawText
+          .replace(/^```(?:json)?\s*/i, "")
+          .replace(/\s*```$/, "")
+          .trim();
+        const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+        const recRaw = parsed.recommendation;
+        const recommendation: GoNoGoBrief["recommendation"] =
+          recRaw === "GO" || recRaw === "CONDITIONAL_GO" || recRaw === "NO_GO"
+            ? recRaw
+            : deterministicBrief.recommendation;
+        const executiveSummary =
+          typeof parsed.executiveSummary === "string" &&
+          parsed.executiveSummary.trim()
+            ? parsed.executiveSummary.trim()
+            : deterministicBrief.executiveSummary;
+        const winThemes =
+          Array.isArray(parsed.winThemes) && parsed.winThemes.length > 0
+            ? parsed.winThemes.map((w) => String(w))
+            : deterministicBrief.winThemes;
+        const complianceRisks =
+          Array.isArray(parsed.complianceRisks) &&
+          parsed.complianceRisks.length > 0
+            ? parsed.complianceRisks.map((c) => String(c))
+            : deterministicBrief.complianceRisks;
+        const estimatedBidEffortHours =
+          typeof parsed.estimatedBidEffortHours === "number" &&
+          parsed.estimatedBidEffortHours > 0
+            ? Math.round(parsed.estimatedBidEffortHours)
+            : deterministicBrief.estimatedBidEffortHours;
+        return {
+          recommendation,
+          executiveSummary,
+          winThemes,
+          complianceRisks,
+          estimatedBidEffortHours,
+        };
+      },
+      fallback: () => deterministicBrief,
+    });
+
+    synthesized = qwenRes.output;
+    generationSource = qwenRes.source;
+    citedProcedures = qwenRes.citedProcedures;
+  }
+
+  const { seq } = await allocateSeq(orgId, 2);
+  const now = new Date().toISOString();
+  const createdBy =
+    options?.actor?.trim() || ctx.actor?.trim() || "amos-rfp-research-agent";
+
+  const brief: GoNoGoBrief = {
+    id: `BRIEF-2026-${seq}`,
+    rfpId: rfp.id,
+    noticeId: rfp.noticeId,
+    rfpTitle: rfp.title,
+    agency: rfp.agency,
+    estimatedValueUsd: rfp.estimatedValueUsd,
+    fitScore: rfp.fitScore,
+    recommendation: synthesized.recommendation,
+    status: "pending_approval",
+    executiveSummary: synthesized.executiveSummary,
+    initialExecutiveSummary: synthesized.executiveSummary,
+    winThemes: synthesized.winThemes,
+    complianceRisks: synthesized.complianceRisks,
+    estimatedBidEffortHours: synthesized.estimatedBidEffortHours,
     proposedCaptureLead:
       options?.proposedCaptureLead?.trim() ||
       "M. Alvarez (GovCon Capture Director)",
+    wasEdited: false,
+    generationSource,
+    citedProcedures,
     createdAt: now,
-    createdBy: options?.actor || "amos-rfp-research-agent",
+    createdBy,
+    orderIndex: seq,
   };
 
-  store.briefs.unshift(brief);
-  rfp.stage = "brief_pending_approval";
-  rfp.lastCheckedAt = now;
-  bumpTemplateRun("rfp_research_dispatch");
-
-  rfp.templateHistory.unshift({
-    template: "rfp_research_dispatch",
-    action: "dispatch_rfp_research",
-    ranAt: now,
-    summary: `Compiled Go/No-Go brief ${brief.id} (${brief.recommendation}) and parked in pending_approval.`,
+  const approvalCreated = await createApprovalRequest(db, {
+    id: brief.id,
+    orgId,
+    tenantId,
+    appSlug: APP_SLUG,
+    title: `Go/No-Go Brief (${brief.recommendation}): ${rfp.title}`,
+    summary: brief.executiveSummary,
+    actionType: "go_nogo_brief",
+    scopeClassification: "data_modifying",
+    requestedBy: createdBy,
+    targetRef: rfp.id,
+    payload: buildBriefApprovalPayload(brief),
+    citedProcedures,
+    guardrails: ["principal_approval_gate", "no_autonomous_bid_submission"],
   });
 
-  const receipt = appendReceipt({
+  brief.receiptId = approvalCreated.receipt.receipt_id;
+  brief.receiptHash = approvalCreated.receipt.receipt_hash;
+
+  const updatedRfp: RfpOpportunity = {
+    ...rfp,
+    stage: "brief_pending_approval",
+    lastCheckedAt: now,
+    templateHistory: [
+      {
+        template: "rfp_research_dispatch",
+        action: "dispatch_rfp_research",
+        ranAt: now,
+        summary: `Compiled Go/No-Go brief ${brief.id} (${brief.recommendation}) and parked in pending_approval.`,
+      },
+      ...rfp.templateHistory,
+    ],
+  };
+
+  const details = `Compiled ${brief.recommendation} brief ${brief.id} ($${rfp.estimatedValueUsd.toLocaleString()}, fit ${rfp.fitScore}) and parked in Principal Approval Queue. No bid resources or external submission executed.`;
+
+  const receipt: OperationReceipt = {
+    id: approvalCreated.receipt.receipt_id,
+    timestamp: now,
     actor: brief.createdBy,
     action: "dispatch_rfp_research",
     targetId: brief.id,
     targetTitle: rfp.title,
     governanceStatus: "queued_for_approval",
     amosTemplate: "rfp_research_dispatch",
-    details: `Compiled ${brief.recommendation} brief ${brief.id} ($${rfp.estimatedValueUsd.toLocaleString()}, fit ${rfp.fitScore}) and parked in Principal Approval Queue. No bid resources or external submission executed.`,
-  });
+    checksum: `sha256-${approvalCreated.receipt.receipt_hash.slice(0, 14)}`,
+    receiptHash: approvalCreated.receipt.receipt_hash,
+    details,
+    orderIndex: seq + 1,
+  };
 
+  await db.withOrg(orgId, async (orgCtx) => {
+    await orgCtx.putRecord(COLLECTION_BRIEFS, brief.id, brief);
+    await orgCtx.putRecord(COLLECTION_RFPS, updatedRfp.id, updatedRfp);
+    await orgCtx.putRecord(COLLECTION_RECEIPTS, receipt.id, receipt);
+  });
+  await bumpTemplateInOrg(orgId, "rfp_research_dispatch");
+
+  const kpis = await computeKpis(orgId);
   return {
-    brief: structuredClone(brief),
-    rfp: structuredClone(rfp),
+    brief,
+    approval: approvalCreated.approval,
+    rfp: updatedRfp,
     receipt,
-    kpis: computeKpis(),
+    operationReceipt: approvalCreated.receipt,
+    kpis,
   };
 }
 
-export function decideGoNoGoBrief(
+export interface DecideBriefOptions {
+  decidedBy?: string;
+  decisionNote?: string;
+  editedPayload?: Record<string, unknown>;
+}
+
+export async function decideGoNoGoBrief(
+  ctx: RfpOrgContext,
   briefId: string,
-  decision: "approve" | "archive",
-  options?: { decidedBy?: string; decisionNote?: string }
-): {
-  brief: GoNoGoBrief;
+  decision: "approve" | "archive" | "approved" | "denied",
+  options?: DecideBriefOptions
+): Promise<{
+  approval: ApprovalRequestRecord;
+  brief?: GoNoGoBrief;
   rfp?: RfpOpportunity;
   receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
+  feedbackSignal: ResolveApprovalResult["feedbackSignal"];
+  episode: ResolveApprovalResult["episode"];
+  wasEdited: boolean;
   kpis: WorkspaceKpis;
-} {
-  const store = getStore();
-  const brief = store.briefs.find((b) => b.id === briefId);
-  if (!brief) {
+}> {
+  const { orgId } = ctx;
+  const tenantId = ctx.tenantId ?? orgId;
+  await ensureOrgInitialized(orgId, tenantId);
+
+  const db = getDb();
+  const existingApproval = await getApprovalRequest(db, orgId, briefId);
+  const existingBrief = await db.withOrg(orgId, (orgCtx) =>
+    orgCtx.getRecord<GoNoGoBrief>(COLLECTION_BRIEFS, briefId)
+  );
+
+  if (!existingApproval && !existingBrief) {
     throw new Error(`Brief not found: ${briefId}`);
   }
-  if (brief.status !== "pending_approval") {
-    throw new Error(`Brief ${briefId} is already finalized (${brief.status}).`);
+  if (existingBrief && existingBrief.status !== "pending_approval") {
+    throw new Error(
+      `Brief ${briefId} is already finalized (${existingBrief.status}).`
+    );
+  }
+  if (existingApproval && existingApproval.status !== "pending") {
+    throw new Error(
+      `Approval request '${briefId}' is already resolved with status '${existingApproval.status}'`
+    );
   }
 
-  const now = new Date().toISOString();
-  const decidedBy = options?.decidedBy?.trim() || "Managing Principal";
+  const isApprove = decision === "approve" || decision === "approved";
+  const decidedBy =
+    options?.decidedBy?.trim() || ctx.actor?.trim() || "Managing Principal";
   const decisionNote =
     options?.decisionNote?.trim() ||
-    (decision === "approve"
+    (isApprove
       ? "Approved capture kickoff and proposal resource allocation."
       : "Archived as No-Go to protect capture capacity for higher-fit pursuits.");
 
-  brief.status =
-    decision === "approve" ? "approved_dispatched" : "archived_no_go";
-  brief.decidedAt = now;
-  brief.decidedBy = decidedBy;
-  brief.decisionNote = decisionNote;
+  const basePayload =
+    existingApproval?.payload ??
+    (existingBrief ? buildBriefApprovalPayload(existingBrief) : {});
 
-  const rfp = store.rfps.find((r) => r.id === brief.rfpId);
-  if (rfp) {
-    rfp.stage = decision === "approve" ? "bid_dispatched" : "archived_no_go";
-    rfp.lastCheckedAt = now;
+  const mergedEditedPayload =
+    options?.editedPayload !== undefined
+      ? {
+          ...basePayload,
+          ...options.editedPayload,
+        }
+      : undefined;
+
+  const resolved = await resolveApprovalRequest(
+    db,
+    briefId,
+    isApprove ? "approved" : "denied",
+    decidedBy,
+    decisionNote,
+    {
+      orgId,
+      editedPayload: mergedEditedPayload,
+      authHeaders: ctx.authHeaders,
+      taskFamily: `${APP_SLUG}.go_nogo_brief`,
+      objective: existingBrief?.rfpTitle ?? existingApproval?.title,
+    }
+  );
+
+  const now = resolved.approval.decision_at ?? new Date().toISOString();
+  const { seq } = await allocateSeq(orgId, 1);
+
+  let updatedBrief: GoNoGoBrief | undefined;
+  let updatedRfp: RfpOpportunity | undefined;
+
+  if (existingBrief) {
+    const finalPayload = resolved.approval.payload;
+    const recRaw = finalPayload.recommendation;
+    const recommendation: GoNoGoBrief["recommendation"] =
+      recRaw === "GO" || recRaw === "CONDITIONAL_GO" || recRaw === "NO_GO"
+        ? recRaw
+        : existingBrief.recommendation;
+
+    updatedBrief = {
+      ...existingBrief,
+      initialExecutiveSummary:
+        existingBrief.initialExecutiveSummary ?? existingBrief.executiveSummary,
+      recommendation,
+      executiveSummary:
+        typeof finalPayload.executiveSummary === "string" &&
+        finalPayload.executiveSummary.trim()
+          ? finalPayload.executiveSummary.trim()
+          : existingBrief.executiveSummary,
+      winThemes:
+        Array.isArray(finalPayload.winThemes) &&
+        finalPayload.winThemes.length > 0
+          ? finalPayload.winThemes.map((w) => String(w))
+          : existingBrief.winThemes,
+      complianceRisks:
+        Array.isArray(finalPayload.complianceRisks) &&
+        finalPayload.complianceRisks.length > 0
+          ? finalPayload.complianceRisks.map((c) => String(c))
+          : existingBrief.complianceRisks,
+      estimatedBidEffortHours:
+        typeof finalPayload.estimatedBidEffortHours === "number" &&
+        finalPayload.estimatedBidEffortHours > 0
+          ? Math.round(finalPayload.estimatedBidEffortHours)
+          : existingBrief.estimatedBidEffortHours,
+      proposedCaptureLead:
+        typeof finalPayload.proposedCaptureLead === "string" &&
+        finalPayload.proposedCaptureLead.trim()
+          ? finalPayload.proposedCaptureLead.trim()
+          : existingBrief.proposedCaptureLead,
+      wasEdited: resolved.wasEdited,
+      status: isApprove ? "approved_dispatched" : "archived_no_go",
+      decidedAt: now,
+      decidedBy,
+      decisionNote,
+      receiptId: resolved.receipt.receipt_id,
+      receiptHash: resolved.receipt.receipt_hash,
+    };
+
+    const rfp = await db.withOrg(orgId, (orgCtx) =>
+      orgCtx.getRecord<RfpOpportunity>(COLLECTION_RFPS, existingBrief.rfpId)
+    );
+    if (rfp) {
+      updatedRfp = {
+        ...rfp,
+        stage: isApprove ? "bid_dispatched" : "archived_no_go",
+        lastCheckedAt: now,
+      };
+    }
   }
 
-  const receipt = appendReceipt({
+  const details = isApprove
+    ? `Principal authorized Bid Dispatch${resolved.wasEdited ? " (edited brief)" : ""} for ${updatedBrief?.noticeId ?? briefId} (${updatedBrief?.estimatedBidEffortHours ?? 40}h capture budget). Note: ${decisionNote}`
+    : `Principal archived ${updatedBrief?.noticeId ?? briefId} as No-Go. Note: ${decisionNote}`;
+
+  const receipt: OperationReceipt = {
+    id: resolved.receipt.receipt_id,
+    timestamp: now,
     actor: decidedBy,
-    action:
-      decision === "approve" ? "approve_bid_dispatch" : "archive_no_go_brief",
-    targetId: brief.id,
-    targetTitle: brief.rfpTitle,
-    governanceStatus:
-      decision === "approve" ? "human_approved" : "human_rejected_archived",
+    action: isApprove ? "approve_bid_dispatch" : "archive_no_go_brief",
+    targetId: updatedBrief?.id ?? resolved.approval.id,
+    targetTitle: updatedBrief?.rfpTitle ?? resolved.approval.title,
+    governanceStatus: isApprove ? "human_approved" : "human_rejected_archived",
     amosTemplate: "human_principal_gate",
-    details:
-      decision === "approve"
-        ? `Principal authorized Bid Dispatch for ${brief.noticeId} (${brief.estimatedBidEffortHours}h capture budget). Note: ${decisionNote}`
-        : `Principal archived ${brief.noticeId} as No-Go. Note: ${decisionNote}`,
+    checksum: `sha256-${resolved.receipt.receipt_hash.slice(0, 14)}`,
+    receiptHash: resolved.receipt.receipt_hash,
+    wasEdited: resolved.wasEdited,
+    details,
+    orderIndex: seq,
+  };
+
+  await db.withOrg(orgId, async (orgCtx) => {
+    if (updatedBrief) {
+      await orgCtx.putRecord(COLLECTION_BRIEFS, updatedBrief.id, updatedBrief);
+    }
+    if (updatedRfp) {
+      await orgCtx.putRecord(COLLECTION_RFPS, updatedRfp.id, updatedRfp);
+    }
+    await orgCtx.putRecord(COLLECTION_RECEIPTS, receipt.id, receipt);
   });
 
-  brief.receiptId = receipt.id;
-
+  const kpis = await computeKpis(orgId);
   return {
-    brief: structuredClone(brief),
-    rfp: rfp ? structuredClone(rfp) : undefined,
+    approval: resolved.approval,
+    brief: updatedBrief,
+    rfp: updatedRfp,
     receipt,
-    kpis: computeKpis(),
+    operationReceipt: resolved.receipt,
+    feedbackSignal: resolved.feedbackSignal,
+    episode: resolved.episode,
+    wasEdited: resolved.wasEdited,
+    kpis,
   };
 }

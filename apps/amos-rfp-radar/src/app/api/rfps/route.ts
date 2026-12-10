@@ -1,4 +1,9 @@
 import {
+  AmosAuthError,
+  jsonWithSession,
+  resolveRequestSession,
+} from "../../../lib/amos.ts";
+import {
   acknowledgeAmendment,
   addSolicitation,
   collectNoticeEvidence,
@@ -11,30 +16,48 @@ import {
 } from "../../../lib/store.ts";
 
 export async function GET(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const jurisdiction = url.searchParams.get("jurisdiction");
-  const stage = url.searchParams.get("stage");
-  const search = url.searchParams.get("search");
-  const minFitRaw = url.searchParams.get("minFit");
-  const onlyAmendments = url.searchParams.get("onlyAmendments") === "true";
-  const minFit = minFitRaw ? Number(minFitRaw) : null;
+  try {
+    const session = await resolveRequestSession(request);
+    const url = new URL(request.url);
+    const jurisdiction = url.searchParams.get("jurisdiction");
+    const stage = url.searchParams.get("stage");
+    const search = url.searchParams.get("search");
+    const minFitRaw = url.searchParams.get("minFit");
+    const onlyAmendments = url.searchParams.get("onlyAmendments") === "true";
+    const minFit = minFitRaw ? Number(minFitRaw) : null;
 
-  const state = getWorkspaceState({
-    jurisdiction,
-    stage,
-    search,
-    minFit,
-    onlyAmendments,
-  });
+    const state = await getWorkspaceState(session.orgId, {
+      jurisdiction,
+      stage,
+      search,
+      minFit,
+      onlyAmendments,
+    });
 
-  return Response.json({
-    ok: true,
-    ...state,
-  });
+    return jsonWithSession(
+      {
+        ok: true,
+        ...state,
+      },
+      session
+    );
+  } catch (err) {
+    if (err instanceof AmosAuthError) {
+      return err.toResponse();
+    }
+    return Response.json(
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to load RFP radar",
+      },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(request: Request): Promise<Response> {
   try {
+    const session = await resolveRequestSession(request);
     const body = (await request.json()) as Record<string, unknown>;
     const validJurisdictions: Jurisdiction[] = [
       "federal",
@@ -51,39 +74,53 @@ export async function POST(request: Request): Promise<Response> {
       ? (jurisdictionRaw as Jurisdiction)
       : "federal";
 
-    const result = addSolicitation({
-      title: String(body.title ?? ""),
-      agency: String(body.agency ?? ""),
-      noticeId:
-        typeof body.noticeId === "string" ? body.noticeId : undefined,
-      jurisdiction,
-      sourcePortal:
-        typeof body.sourcePortal === "string" ? body.sourcePortal : undefined,
-      naicsCode: String(body.naicsCode ?? ""),
-      naicsLabel:
-        typeof body.naicsLabel === "string" ? body.naicsLabel : undefined,
-      setAside:
-        typeof body.setAside === "string" ? body.setAside : undefined,
-      estimatedValueUsd: Number(body.estimatedValueUsd),
-      fitScore:
-        body.fitScore !== undefined ? Number(body.fitScore) : undefined,
-      responseDeadline:
-        typeof body.responseDeadline === "string"
-          ? body.responseDeadline
-          : undefined,
-      summary: typeof body.summary === "string" ? body.summary : undefined,
-      actor: typeof body.actor === "string" ? body.actor : "capture-operator",
-    });
+    const result = await addSolicitation(
+      {
+        orgId: session.orgId,
+        tenantId: session.tenantId,
+        actor: session.actor,
+        authHeaders: session.authHeaders,
+      },
+      {
+        title: String(body.title ?? ""),
+        agency: String(body.agency ?? ""),
+        noticeId:
+          typeof body.noticeId === "string" ? body.noticeId : undefined,
+        jurisdiction,
+        sourcePortal:
+          typeof body.sourcePortal === "string" ? body.sourcePortal : undefined,
+        naicsCode: String(body.naicsCode ?? ""),
+        naicsLabel:
+          typeof body.naicsLabel === "string" ? body.naicsLabel : undefined,
+        setAside: typeof body.setAside === "string" ? body.setAside : undefined,
+        estimatedValueUsd: Number(body.estimatedValueUsd),
+        fitScore:
+          body.fitScore !== undefined ? Number(body.fitScore) : undefined,
+        responseDeadline:
+          typeof body.responseDeadline === "string"
+            ? body.responseDeadline
+            : undefined,
+        summary: typeof body.summary === "string" ? body.summary : undefined,
+        actor:
+          typeof body.actor === "string" ? body.actor : session.actor,
+      }
+    );
 
-    return Response.json(
+    const workspace = await getWorkspaceState(session.orgId);
+
+    return jsonWithSession(
       {
         ok: true,
         ...result,
-        workspace: getWorkspaceState(),
+        workspace: { ...workspace, mode: session.mode },
       },
+      session,
       { status: 201 }
     );
   } catch (err) {
+    if (err instanceof AmosAuthError) {
+      return err.toResponse();
+    }
     const message =
       err instanceof Error ? err.message : "Invalid solicitation payload.";
     return Response.json({ ok: false, error: message }, { status: 400 });
@@ -92,70 +129,92 @@ export async function POST(request: Request): Promise<Response> {
 
 export async function PATCH(request: Request): Promise<Response> {
   try {
+    const session = await resolveRequestSession(request);
     const body = (await request.json()) as Record<string, unknown>;
     const action = typeof body.action === "string" ? body.action : "";
     const actor = typeof body.actor === "string" ? body.actor : undefined;
+    const opCtx = {
+      orgId: session.orgId,
+      tenantId: session.tenantId,
+      actor: session.actor,
+      authHeaders: session.authHeaders,
+    };
 
     switch (action) {
       case "poll_rfp_search": {
-        const result = runPollRfpSearch(actor);
-        return Response.json({
-          ok: true,
-          action,
-          ...result,
-          workspace: getWorkspaceState(),
-        });
+        const result = await runPollRfpSearch(opCtx, actor);
+        const workspace = await getWorkspaceState(session.orgId);
+        return jsonWithSession(
+          {
+            ok: true,
+            action,
+            ...result,
+            workspace: { ...workspace, mode: session.mode },
+          },
+          session
+        );
       }
 
       case "recheck_rfp_notices": {
         const rfpId = String(body.rfpId ?? "");
         if (!rfpId) {
-          return Response.json(
+          return jsonWithSession(
             { ok: false, error: "rfpId is required for recheck_rfp_notices." },
+            session,
             { status: 400 }
           );
         }
-        const result = recheckRfpNotice(rfpId, actor);
-        return Response.json({
-          ok: true,
-          action,
-          ...result,
-          workspace: getWorkspaceState(),
-        });
+        const result = await recheckRfpNotice(opCtx, rfpId, actor);
+        const workspace = await getWorkspaceState(session.orgId);
+        return jsonWithSession(
+          {
+            ok: true,
+            action,
+            ...result,
+            workspace: { ...workspace, mode: session.mode },
+          },
+          session
+        );
       }
 
       case "collect_rfp_notice_evidence": {
         const rfpId = String(body.rfpId ?? "");
         if (!rfpId) {
-          return Response.json(
+          return jsonWithSession(
             {
               ok: false,
               error: "rfpId is required for collect_rfp_notice_evidence.",
             },
+            session,
             { status: 400 }
           );
         }
-        const result = collectNoticeEvidence(rfpId, actor);
-        return Response.json({
-          ok: true,
-          action,
-          ...result,
-          workspace: getWorkspaceState(),
-        });
+        const result = await collectNoticeEvidence(opCtx, rfpId, actor);
+        const workspace = await getWorkspaceState(session.orgId);
+        return jsonWithSession(
+          {
+            ok: true,
+            action,
+            ...result,
+            workspace: { ...workspace, mode: session.mode },
+          },
+          session
+        );
       }
 
       case "dispatch_rfp_research": {
         const rfpId = String(body.rfpId ?? "");
         if (!rfpId) {
-          return Response.json(
+          return jsonWithSession(
             {
               ok: false,
               error: "rfpId is required for dispatch_rfp_research.",
             },
+            session,
             { status: 400 }
           );
         }
-        const result = queueGoNoGoBrief(rfpId, {
+        const result = await queueGoNoGoBrief(opCtx, rfpId, {
           proposedCaptureLead:
             typeof body.proposedCaptureLead === "string"
               ? body.proposedCaptureLead
@@ -164,72 +223,102 @@ export async function PATCH(request: Request): Promise<Response> {
             typeof body.customNotes === "string" ? body.customNotes : undefined,
           actor,
         });
-        return Response.json({
-          ok: true,
-          action,
-          ...result,
-          workspace: getWorkspaceState(),
-        });
+        const workspace = await getWorkspaceState(session.orgId);
+        return jsonWithSession(
+          {
+            ok: true,
+            action,
+            ...result,
+            workspace: { ...workspace, mode: session.mode },
+          },
+          session
+        );
       }
 
       case "acknowledge_amendment": {
         const rfpId = String(body.rfpId ?? "");
         const amendmentId = String(body.amendmentId ?? "");
         if (!rfpId || !amendmentId) {
-          return Response.json(
+          return jsonWithSession(
             {
               ok: false,
               error:
                 "rfpId and amendmentId are required for acknowledge_amendment.",
             },
+            session,
             { status: 400 }
           );
         }
-        const result = acknowledgeAmendment(rfpId, amendmentId, actor);
-        return Response.json({
-          ok: true,
-          action,
-          ...result,
-          workspace: getWorkspaceState(),
-        });
+        const result = await acknowledgeAmendment(
+          opCtx,
+          rfpId,
+          amendmentId,
+          actor
+        );
+        const workspace = await getWorkspaceState(session.orgId);
+        return jsonWithSession(
+          {
+            ok: true,
+            action,
+            ...result,
+            workspace: { ...workspace, mode: session.mode },
+          },
+          session
+        );
       }
 
       case "approve_brief":
       case "archive_brief": {
         const briefId = String(body.briefId ?? "");
         if (!briefId) {
-          return Response.json(
+          return jsonWithSession(
             { ok: false, error: `briefId is required for ${action}.` },
+            session,
             { status: 400 }
           );
         }
         const decision = action === "approve_brief" ? "approve" : "archive";
-        const result = decideGoNoGoBrief(briefId, decision, {
+        const editedPayload =
+          body.editedPayload &&
+          typeof body.editedPayload === "object" &&
+          !Array.isArray(body.editedPayload)
+            ? (body.editedPayload as Record<string, unknown>)
+            : undefined;
+        const result = await decideGoNoGoBrief(opCtx, briefId, decision, {
           decidedBy:
             typeof body.decidedBy === "string" ? body.decidedBy : undefined,
           decisionNote:
             typeof body.decisionNote === "string"
               ? body.decisionNote
               : undefined,
+          editedPayload,
         });
-        return Response.json({
-          ok: true,
-          action,
-          ...result,
-          workspace: getWorkspaceState(),
-        });
+        const workspace = await getWorkspaceState(session.orgId);
+        return jsonWithSession(
+          {
+            ok: true,
+            action,
+            ...result,
+            workspace: { ...workspace, mode: session.mode },
+          },
+          session
+        );
       }
 
       default:
-        return Response.json(
+        return jsonWithSession(
           {
             ok: false,
             error: `Unsupported action '${action}'. Valid actions: poll_rfp_search, recheck_rfp_notices, collect_rfp_notice_evidence, dispatch_rfp_research, acknowledge_amendment, approve_brief, archive_brief.`,
           },
+          session,
           { status: 400 }
         );
     }
   } catch (err) {
+    if (err instanceof AmosAuthError) {
+      return err.toResponse();
+    }
     const message =
       err instanceof Error ? err.message : "Failed to execute RFP action.";
     const status = message.toLowerCase().includes("not found") ? 404 : 400;

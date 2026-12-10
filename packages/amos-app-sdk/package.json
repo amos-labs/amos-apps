@@ -36,6 +36,16 @@
       "types": "./dist/esm/mcp.d.ts",
       "import": "./dist/esm/mcp.js",
       "require": "./dist/cjs/mcp.js"
+    },
+    "./sandbox": {
+      "types": "./dist/esm/sandbox.d.ts",
+      "import": "./dist/esm/sandbox.js",
+      "require": "./dist/cjs/sandbox.js"
+    },
+    "./learning": {
+      "types": "./dist/esm/learning.d.ts",
+      "import": "./dist/esm/learning.js",
+      "require": "./dist/cjs/learning.js"
     }
   },
   "files": [
