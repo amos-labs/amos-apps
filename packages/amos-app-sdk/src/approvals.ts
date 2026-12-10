@@ -1,5 +1,12 @@
 import crypto from "node:crypto";
+import type { RequestLike } from "./auth.js";
 import type { AmosDb } from "./db.js";
+import {
+  emitAppEpisode,
+  extractCitedProcedures,
+  type AmosAppEpisodePayload,
+  type EmitAppEpisodeResult,
+} from "./learning.js";
 import {
   createOperationReceiptV2,
   persistAndEmitReceipt,
@@ -8,6 +15,7 @@ import {
   type PersistReceiptOptions,
   type ScopeClassification,
 } from "./receipts.js";
+import { isSandboxOrgId, type ForwardedAuthHeaders } from "./sandbox.js";
 
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled";
 export type ApprovalDecisionInput = "approved" | "denied" | "approve" | "deny";
@@ -26,6 +34,10 @@ export interface ApprovalRequestRecord {
   target_ref: string | null;
   payload: Record<string, unknown>;
   payload_digest: string;
+  initial_payload: Record<string, unknown>;
+  initial_payload_digest: string;
+  was_edited: boolean;
+  cited_procedures: string[];
   guardrails: string[];
   status: ApprovalStatus;
   decision_actor: string | null;
@@ -50,6 +62,7 @@ export interface CreateApprovalRequestInput {
   requestedBy: string;
   targetRef?: string;
   payload?: Record<string, unknown>;
+  citedProcedures?: string[];
   guardrails?: string[];
   expiresAt?: string;
 }
@@ -89,6 +102,8 @@ export interface ApprovalFeedbackSignal {
   actor: string;
   rationale: string;
   payload_digest: string;
+  initial_payload_digest: string;
+  was_edited: boolean;
   receipt_id: string;
   receipt_hash: string;
   created_at: string;
@@ -97,12 +112,31 @@ export interface ApprovalFeedbackSignal {
 export interface ResolveApprovalOptions extends ApprovalPlatformOptions {
   /** Required in PostgreSQL FORCE RLS mode to set transaction-local `app.current_org_id`. */
   orgId?: string;
+  /** Optional human-edited payload before approval (preserves initial_payload + computes wasEdited). */
+  editedPayload?: Record<string, unknown>;
+  /** Optional episode_key override for Organism learning episode emission. */
+  episodeKey?: string;
+  /** Optional task_family override for Organism learning episode emission. */
+  taskFamily?: string;
+  /** Optional objective override for Organism learning episode emission. */
+  objective?: string;
+  /** Optional explicit cited procedure IDs (`procedure:<id>@<version>`). */
+  citedProcedures?: string[];
+  /** Optional incoming HTTP request to forward `Authorization` / `X-Amos-Identity` to `/api/v1/apps/episodes`. */
+  request?: RequestLike | null;
+  /** Optional pre-extracted auth headers to forward to `/api/v1/apps/episodes`. */
+  authHeaders?: ForwardedAuthHeaders;
+  /** Await episode POST completion (default false = non-blocking fire-and-forget). */
+  awaitEpisode?: boolean;
 }
 
 export interface ResolveApprovalResult {
   approval: ApprovalRequestRecord;
   receipt: OperationReceiptV2;
   feedbackSignal: ApprovalFeedbackSignal;
+  episode: AmosAppEpisodePayload;
+  episodeResult?: EmitAppEpisodeResult;
+  wasEdited: boolean;
   forwarded: boolean;
   forwardStatus?: number;
   forwardError?: string;
@@ -181,6 +215,18 @@ function rowToApprovalRecord(row: Record<string, unknown>): ApprovalRequestRecor
     return String(v);
   };
 
+  const payload =
+    row.payload && typeof row.payload === "object"
+      ? (row.payload as Record<string, unknown>)
+      : {};
+  const initialPayload =
+    row.initial_payload && typeof row.initial_payload === "object"
+      ? (row.initial_payload as Record<string, unknown>)
+      : payload;
+  const initialPayloadDigest = row.initial_payload_digest
+    ? String(row.initial_payload_digest).replace(/^sha256:/, "")
+    : sha256Canonical(initialPayload);
+
   return {
     id: String(row.id),
     org_id: String(row.org_id),
@@ -192,11 +238,14 @@ function rowToApprovalRecord(row: Record<string, unknown>): ApprovalRequestRecor
     scope_classification: String(row.scope_classification) as ScopeClassification,
     requested_by: String(row.requested_by),
     target_ref: row.target_ref ? String(row.target_ref) : null,
-    payload:
-      row.payload && typeof row.payload === "object"
-        ? (row.payload as Record<string, unknown>)
-        : {},
+    payload,
     payload_digest: String(row.payload_digest),
+    initial_payload: initialPayload,
+    initial_payload_digest: initialPayloadDigest,
+    was_edited: Boolean(row.was_edited ?? false),
+    cited_procedures: Array.isArray(row.cited_procedures)
+      ? row.cited_procedures.map((c) => String(c))
+      : [],
     guardrails: Array.isArray(row.guardrails)
       ? row.guardrails.map((g) => String(g))
       : [],
@@ -233,8 +282,12 @@ export async function createApprovalRequest(
   const orgId = req.orgId.trim();
   const tenantId = (req.tenantId ?? orgId).trim();
   const id = req.id ?? `apr_${crypto.randomUUID().replace(/-/g, "")}`;
-  const payload = req.payload ?? {};
-  const payloadDigest = `sha256:${sha256Canonical(payload)}`;
+  const payload = structuredClone(req.payload ?? {});
+  const initialPayloadDigest = sha256Canonical(payload);
+  const payloadDigest = `sha256:${initialPayloadDigest}`;
+  const citedProcedures = Array.from(
+    new Set([...(req.citedProcedures ?? []), ...extractCitedProcedures(payload)])
+  );
   const scope: ScopeClassification = req.scopeClassification ?? "data_modifying";
   const guardrails = Array.from(
     new Set(["human_approval_gate", ...(req.guardrails ?? [])])
@@ -291,6 +344,10 @@ export async function createApprovalRequest(
     target_ref: req.targetRef?.trim() ?? null,
     payload,
     payload_digest: payloadDigest,
+    initial_payload: structuredClone(payload),
+    initial_payload_digest: initialPayloadDigest,
+    was_edited: false,
+    cited_procedures: citedProcedures,
     guardrails,
     status: "pending",
     decision_actor: null,
@@ -309,11 +366,13 @@ export async function createApprovalRequest(
         `INSERT INTO amos_approval_queue (
            id, org_id, tenant_id, app_slug, title, summary, action_type,
            scope_classification, requested_by, target_ref, payload, payload_digest,
-           guardrails, status, receipt_id, created_at, updated_at, expires_at
+           guardrails, status, receipt_id, created_at, updated_at, expires_at,
+           initial_payload, initial_payload_digest, was_edited, cited_procedures
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7,
            $8, $9, $10, $11::jsonb, $12,
-           $13::jsonb, $14, $15, $16, $17, $18
+           $13::jsonb, $14, $15, $16, $17, $18,
+           $19::jsonb, $20, $21, $22::jsonb
          )`,
         [
           record.id,
@@ -334,6 +393,10 @@ export async function createApprovalRequest(
           record.created_at,
           record.updated_at,
           record.expires_at,
+          JSON.stringify(record.initial_payload),
+          record.initial_payload_digest,
+          record.was_edited,
+          JSON.stringify(record.cited_procedures),
         ]
       );
     } else {
@@ -351,7 +414,7 @@ export async function createApprovalRequest(
   const platformUrl = opts.platformUrl ?? process.env.AMOS_PLATFORM_URL;
   const platformApiKey = opts.platformApiKey ?? process.env.AMOS_PLATFORM_API_KEY;
 
-  if (!platformUrl || !platformApiKey) {
+  if (!platformUrl || !platformApiKey || (isSandboxOrgId(orgId) && !opts.platformUrl)) {
     return {
       approval: record,
       receipt,
@@ -455,17 +518,43 @@ export async function resolveApprovalRequest(
     );
   }
 
+  const initialDraft = structuredClone(existing.initial_payload ?? existing.payload ?? {});
+  const initialPayloadDigest = existing.initial_payload_digest
+    ? existing.initial_payload_digest.replace(/^sha256:/, "")
+    : sha256Canonical(initialDraft);
+  const finalPayload =
+    opts.editedPayload != null
+      ? structuredClone(opts.editedPayload)
+      : structuredClone(existing.payload ?? {});
+  const finalRawDigest = sha256Canonical(finalPayload);
+  const finalPayloadDigest = `sha256:${finalRawDigest}`;
+  const wasEdited =
+    opts.editedPayload != null && sha256Canonical(opts.editedPayload) !== initialPayloadDigest;
+  const citedProcedures = Array.from(
+    new Set([
+      ...(existing.cited_procedures ?? []),
+      ...(opts.citedProcedures ?? []),
+      ...extractCitedProcedures(initialDraft, finalPayload),
+    ])
+  );
+
   const receipt = createOperationReceiptV2({
     orgId: existing.org_id,
     tenantId: existing.tenant_id,
     actor: cleanActor,
     operation: decision === "approved" ? "approval.approved" : "approval.denied",
     intent: {
-      summary: `Human reviewer ${cleanActor} ${decision} '${existing.title}' (${existing.action_type})`,
+      summary: `Human reviewer ${cleanActor} ${decision}${wasEdited ? " (edited)" : ""} '${existing.title}' (${existing.action_type})`,
       self_modifying: existing.scope_classification === "self_modifying",
       scope_classification: existing.scope_classification,
     },
-    guardrails: Array.from(new Set([...existing.guardrails, "human_decision_recorded"])),
+    guardrails: Array.from(
+      new Set([
+        ...existing.guardrails,
+        "human_decision_recorded",
+        ...(wasEdited ? ["human_edit_diff_recorded"] : []),
+      ])
+    ),
     validation: [
       {
         id: "approval_exists_and_pending",
@@ -475,12 +564,14 @@ export async function resolveApprovalRequest(
       {
         id: "human_decision_recorded",
         status: "passed",
-        detail: `actor=${cleanActor}; decision=${decision}; rationale=${cleanRationale || "(none)"}`,
+        detail: `actor=${cleanActor}; decision=${decision}; was_edited=${String(wasEdited)}; rationale=${cleanRationale || "(none)"}`,
       },
       {
         id: "payload_integrity_preserved",
         status: "passed",
-        detail: existing.payload_digest,
+        detail: wasEdited
+          ? `initial=sha256:${initialPayloadDigest}; final=${finalPayloadDigest}`
+          : finalPayloadDigest,
       },
     ],
     inputs: {
@@ -488,25 +579,35 @@ export async function resolveApprovalRequest(
       decision,
       actor: cleanActor,
       rationale: cleanRationale,
-      payload_digest: existing.payload_digest,
+      initial_payload_digest: `sha256:${initialPayloadDigest}`,
+      final_payload_digest: finalPayloadDigest,
+      was_edited: wasEdited,
     },
     outputs: {
       approval_id: existing.id,
       status: decision,
       decision_actor: cleanActor,
       decision_at: now,
+      was_edited: wasEdited,
     },
-    resultSummary: `Approval ${existing.id} ${decision} by ${cleanActor}`,
+    resultSummary: `Approval ${existing.id} ${decision}${wasEdited ? " with edits" : ""} by ${cleanActor}`,
     metadata: {
       app_slug: existing.app_slug,
       action_type: existing.action_type,
       target_ref: existing.target_ref,
+      was_edited: wasEdited,
     },
     createdAt: now,
   });
 
   const updated: ApprovalRequestRecord = {
     ...existing,
+    payload: finalPayload,
+    payload_digest: finalPayloadDigest,
+    initial_payload: initialDraft,
+    initial_payload_digest: initialPayloadDigest,
+    was_edited: wasEdited,
+    cited_procedures: citedProcedures,
     status: decision,
     decision_actor: cleanActor,
     decision_rationale: cleanRationale,
@@ -527,6 +628,8 @@ export async function resolveApprovalRequest(
     actor: cleanActor,
     rationale: cleanRationale,
     payload_digest: updated.payload_digest,
+    initial_payload_digest: `sha256:${initialPayloadDigest}`,
+    was_edited: wasEdited,
     receipt_id: receipt.receipt_id,
     receipt_hash: receipt.receipt_hash,
     created_at: now,
@@ -541,7 +644,11 @@ export async function resolveApprovalRequest(
              decision_rationale = $3,
              decision_at = $4,
              receipt_id = $5,
-             updated_at = $6
+             updated_at = $6,
+             payload = $9::jsonb,
+             payload_digest = $10,
+             was_edited = $11,
+             cited_procedures = $12::jsonb
          WHERE id = $7 AND org_id = $8 AND status = 'pending'`,
         [
           updated.status,
@@ -552,6 +659,10 @@ export async function resolveApprovalRequest(
           updated.updated_at,
           updated.id,
           orgId,
+          JSON.stringify(updated.payload),
+          updated.payload_digest,
+          updated.was_edited,
+          JSON.stringify(updated.cited_procedures),
         ]
       );
     } else {
@@ -567,14 +678,51 @@ export async function resolveApprovalRequest(
     ...(opts.receiptOptions ?? {}),
   });
 
+  const episode: AmosAppEpisodePayload = {
+    app_slug: updated.app_slug,
+    episode_key: opts.episodeKey ?? `${updated.app_slug}:${updated.id}`,
+    task_family: opts.taskFamily ?? `${updated.app_slug}.${updated.action_type}`,
+    objective: opts.objective ?? updated.title,
+    initial_draft: initialDraft,
+    final_output: finalPayload,
+    was_edited: wasEdited,
+    decision,
+    rationale: cleanRationale,
+    verified_outcome: decision === "approved" ? "pass" : "fail",
+    cited_procedures: citedProcedures,
+    receipt_hash: receipt.receipt_hash,
+  };
+
+  let episodeResult: EmitAppEpisodeResult | undefined;
+  const shouldEmitEpisode = !isSandboxOrgId(orgId) || Boolean(opts.fetch);
+  if (shouldEmitEpisode) {
+    const episodePromise = emitAppEpisode(episode, {
+      platformUrl: opts.platformUrl,
+      platformApiKey: opts.platformApiKey,
+      orgId,
+      authHeaders: opts.authHeaders,
+      request: opts.request,
+      timeoutMs: opts.timeoutMs,
+      fetch: opts.fetch,
+    });
+    if (opts.awaitEpisode) {
+      episodeResult = await episodePromise;
+    } else {
+      episodePromise.catch(() => undefined);
+    }
+  }
+
   const platformUrl = opts.platformUrl ?? process.env.AMOS_PLATFORM_URL;
   const platformApiKey = opts.platformApiKey ?? process.env.AMOS_PLATFORM_API_KEY;
 
-  if (!platformUrl || !platformApiKey) {
+  if (!platformUrl || !platformApiKey || (isSandboxOrgId(orgId) && !opts.platformUrl)) {
     return {
       approval: updated,
       receipt,
       feedbackSignal,
+      episode,
+      ...(episodeResult ? { episodeResult } : {}),
+      wasEdited,
       forwarded: false,
     };
   }
@@ -589,6 +737,7 @@ export async function resolveApprovalRequest(
       approval: updated,
       receipt,
       feedback_signal: feedbackSignal,
+      episode,
     },
     opts.timeoutMs ?? 4000,
     opts.fetch ?? globalThis.fetch
@@ -598,6 +747,9 @@ export async function resolveApprovalRequest(
     approval: updated,
     receipt,
     feedbackSignal,
+    episode,
+    ...(episodeResult ? { episodeResult } : {}),
+    wasEdited,
     forwarded: forwardRes.forwarded,
     forwardStatus: forwardRes.forwardStatus,
     forwardError: forwardRes.forwardError,

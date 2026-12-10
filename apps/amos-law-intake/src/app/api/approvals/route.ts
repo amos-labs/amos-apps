@@ -6,31 +6,35 @@ import {
 } from "@amos/app-sdk";
 import {
   APP_CONFIG,
-  authenticateWriteRequest,
   ensureAppSchema,
   getDb,
+  jsonWithSession,
+  resolveSessionRequest,
 } from "../../../lib/amos.ts";
 import { approveQueuedItem, rejectQueuedItem } from "../../../lib/store.ts";
 
 export async function GET(request: Request) {
   try {
     await ensureAppSchema();
-    const { identity, demo } = await authenticateWriteRequest(request);
+    const session = await resolveSessionRequest(request);
     const db = getDb();
 
     const url = new URL(request.url);
     const statusParam = url.searchParams.get("status") as ApprovalStatus | null;
-    const approvals = await listApprovalRequests(db, identity.orgId, {
+    const approvals = await listApprovalRequests(db, session.orgId, {
       status: statusParam ?? undefined,
     });
 
-    return Response.json({
-      ok: true,
-      orgId: identity.orgId,
-      storageMode: db.storageMode,
-      ...(demo ? { demo: true } : {}),
-      approvals,
-    });
+    return jsonWithSession(
+      {
+        ok: true,
+        orgId: session.orgId,
+        storageMode: db.storageMode,
+        ...(session.demo ? { demo: true } : {}),
+        approvals,
+      },
+      session
+    );
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     return Response.json(
@@ -46,18 +50,18 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await ensureAppSchema();
-    const { identity, demo } = await authenticateWriteRequest(request);
+    const session = await resolveSessionRequest(request);
     const db = getDb();
 
     const body = (await request.json()) as Record<string, unknown>;
     const result = await createApprovalRequest(db, {
-      orgId: identity.orgId,
-      tenantId: identity.tenantId,
+      orgId: session.orgId,
+      tenantId: session.tenantId,
       appSlug: APP_CONFIG.slug,
       title: String(body.title ?? ""),
       summary: String(body.summary ?? ""),
       actionType: String(body.actionType ?? "engagement_letter"),
-      requestedBy: identity.email ?? identity.userId,
+      requestedBy: session.actor,
       targetRef: typeof body.targetRef === "string" ? body.targetRef : undefined,
       payload:
         body.payload && typeof body.payload === "object"
@@ -65,12 +69,13 @@ export async function POST(request: Request) {
           : {},
     });
 
-    return Response.json(
+    return jsonWithSession(
       {
         ok: true,
-        ...(demo ? { demo: true } : {}),
+        ...(session.demo ? { demo: true } : {}),
         ...result,
       },
+      session,
       { status: 201 }
     );
   } catch (err) {
@@ -88,7 +93,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     await ensureAppSchema();
-    const { identity, demo } = await authenticateWriteRequest(request);
+    const session = await resolveSessionRequest(request);
 
     const body = (await request.json()) as Record<string, unknown>;
     const id = String(body.id ?? body.approvalId ?? "");
@@ -98,42 +103,62 @@ export async function PATCH(request: Request) {
     const actor =
       typeof body.partnerName === "string" && body.partnerName.trim()
         ? body.partnerName.trim()
-        : identity.email ?? identity.userId;
+        : session.actor;
+    const editedPayload =
+      body.editedPayload &&
+      typeof body.editedPayload === "object" &&
+      !Array.isArray(body.editedPayload)
+        ? (body.editedPayload as Record<string, unknown>)
+        : undefined;
 
     if (decision === "approved") {
       const result = await approveQueuedItem({
-        orgId: identity.orgId,
+        orgId: session.orgId,
         approvalId: id,
         partnerName: actor,
         rationale,
+        editedPayload,
+        editedSubject:
+          typeof body.editedSubject === "string" ? body.editedSubject : undefined,
+        editedDraftBody:
+          typeof body.editedDraftBody === "string" ? body.editedDraftBody : undefined,
+        authHeaders: session.authHeaders,
       });
-      return Response.json({
-        ok: true,
-        ...(demo ? { demo: true } : {}),
-        approval: result.approvalRecord,
-        displayApproval: result.approval,
-        intake: result.intake,
-        receipt: result.operationReceipt,
-        feedbackSignal: result.feedbackSignal,
-        forwarded: result.forwarded,
-      });
+      return jsonWithSession(
+        {
+          ok: true,
+          ...(session.demo ? { demo: true } : {}),
+          approval: result.approvalRecord,
+          displayApproval: result.approval,
+          intake: result.intake,
+          receipt: result.operationReceipt,
+          feedbackSignal: result.feedbackSignal,
+          wasEdited: result.wasEdited,
+          forwarded: result.forwarded,
+        },
+        session
+      );
     }
 
     const result = await rejectQueuedItem({
-      orgId: identity.orgId,
+      orgId: session.orgId,
       approvalId: id,
       partnerName: actor,
       reason: rationale,
+      authHeaders: session.authHeaders,
     });
-    return Response.json({
-      ok: true,
-      ...(demo ? { demo: true } : {}),
-      approval: result.approvalRecord,
-      displayApproval: result.approval,
-      receipt: result.operationReceipt,
-      feedbackSignal: result.feedbackSignal,
-      forwarded: result.forwarded,
-    });
+    return jsonWithSession(
+      {
+        ok: true,
+        ...(session.demo ? { demo: true } : {}),
+        approval: result.approvalRecord,
+        displayApproval: result.approval,
+        receipt: result.operationReceipt,
+        feedbackSignal: result.feedbackSignal,
+        forwarded: result.forwarded,
+      },
+      session
+    );
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     return Response.json(

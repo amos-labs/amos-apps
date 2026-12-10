@@ -2,6 +2,12 @@ import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, appendF
 import path from "node:path";
 import crypto from "node:crypto";
 import pg from "pg";
+import {
+  createSandboxLruStore,
+  DEFAULT_SANDBOX_MAX_SESSIONS,
+  DEFAULT_SANDBOX_TTL_MS,
+  isSandboxOrgId,
+} from "./sandbox.js";
 
 const { Pool } = pg;
 
@@ -46,6 +52,10 @@ export interface AmosDbOptions {
   connectionTimeoutMillis?: number;
   /** PostgreSQL application_name for observability. */
   applicationName?: string;
+  /** Max concurrent in-memory public sandbox sessions (default 250). */
+  maxSandboxSessions?: number;
+  /** TTL in ms for inactive public sandbox sessions (default 7200000 = 2 hours). */
+  sandboxTtlMs?: number;
 }
 
 export interface AmosOrgContext {
@@ -88,6 +98,7 @@ export interface AmosOrgContext {
 export interface AmosHealthMeta {
   service?: string;
   version?: string;
+  mode?: "sandbox" | "authenticated";
   extra?: Record<string, unknown>;
 }
 
@@ -95,9 +106,12 @@ export interface AmosHealthPayload {
   ok: boolean;
   service: string;
   version: string;
+  mode: "sandbox" | "authenticated";
   storageMode: StorageMode;
   databaseConfigured: boolean;
   demoMode: boolean;
+  activeSandboxSessions: number;
+  maxSandboxSessions: number;
   receiptSchema: "amos.receipt.v2";
   timestamp: string;
   error?: string;
@@ -166,6 +180,10 @@ CREATE TABLE IF NOT EXISTS amos_approval_queue (
   target_ref TEXT,
   payload JSONB NOT NULL DEFAULT '{}'::jsonb,
   payload_digest TEXT NOT NULL,
+  initial_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  initial_payload_digest TEXT,
+  was_edited BOOLEAN NOT NULL DEFAULT FALSE,
+  cited_procedures JSONB NOT NULL DEFAULT '[]'::jsonb,
   guardrails JSONB NOT NULL DEFAULT '[]'::jsonb,
   status TEXT NOT NULL DEFAULT 'pending',
   decision_actor TEXT,
@@ -177,6 +195,11 @@ CREATE TABLE IF NOT EXISTS amos_approval_queue (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ
 );
+
+ALTER TABLE amos_approval_queue ADD COLUMN IF NOT EXISTS initial_payload JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE amos_approval_queue ADD COLUMN IF NOT EXISTS initial_payload_digest TEXT;
+ALTER TABLE amos_approval_queue ADD COLUMN IF NOT EXISTS was_edited BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE amos_approval_queue ADD COLUMN IF NOT EXISTS cited_procedures JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_amos_approvals_org_status
   ON amos_approval_queue (org_id, status, created_at DESC);
@@ -308,6 +331,12 @@ export function createAmosDb(options: AmosDbOptions = {}): AmosDb {
 
   let fileLock: Promise<void> = Promise.resolve();
 
+  const sandboxStore = createSandboxLruStore<Record<string, Record<string, StoredRecordEnvelope>>>({
+    maxSessions: options.maxSandboxSessions ?? DEFAULT_SANDBOX_MAX_SESSIONS,
+    ttlMs: options.sandboxTtlMs ?? DEFAULT_SANDBOX_TTL_MS,
+    createInitialState: () => ({}),
+  });
+
   function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
     const next = fileLock.then(fn, fn);
     fileLock = next.then(
@@ -345,6 +374,80 @@ export function createAmosDb(options: AmosDbOptions = {}): AmosDb {
 
     async withOrg<T>(orgIdInput: string, fn: (ctx: AmosOrgContext) => Promise<T>): Promise<T> {
       const orgId = validateOrgId(orgIdInput);
+
+      // Isolated per-session public sandbox (`sandbox_<uuid>`): bounded in-memory LRU + 2h TTL,
+      // never touches production PostgreSQL or disk and never leaks across public visitors!
+      if (isSandboxOrgId(orgId)) {
+        const orgCollections = sandboxStore.getOrCreate(orgId, () => ({}));
+        const ctx: AmosOrgContext = {
+          orgId,
+          storageMode: "file-dev",
+
+          async query(): Promise<never> {
+            throw new Error(
+              "AMOS DB: Raw SQL query() is unavailable for isolated sandbox sessions; use collection helpers."
+            );
+          },
+
+          async putRecord<R>(collection: string, id: string, data: R): Promise<R> {
+            const col = validateIdentifier(collection, "collection");
+            const recId = validateIdentifier(id, "record id");
+            if (!orgCollections[col]) {
+              orgCollections[col] = {};
+            }
+            const now = new Date().toISOString();
+            const existing = orgCollections[col][recId];
+            const cloned = structuredClone(data);
+            orgCollections[col][recId] = {
+              id: recId,
+              data: cloned,
+              createdAt: existing?.createdAt ?? now,
+              updatedAt: now,
+            };
+            sandboxStore.set(orgId, orgCollections);
+            return structuredClone(cloned);
+          },
+
+          async getRecord<R>(collection: string, id: string): Promise<R | null> {
+            const col = validateIdentifier(collection, "collection");
+            const recId = validateIdentifier(id, "record id");
+            const envelope = orgCollections[col]?.[recId];
+            return envelope ? (structuredClone(envelope.data) as R) : null;
+          },
+
+          async listRecords<R>(
+            collection: string,
+            opts?: { limit?: number; offset?: number }
+          ): Promise<R[]> {
+            const col = validateIdentifier(collection, "collection");
+            const entries = Object.values(orgCollections[col] ?? {});
+            entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            const offset = Math.max(0, opts?.offset ?? 0);
+            const limit = Math.max(1, Math.min(1000, opts?.limit ?? 100));
+            return entries
+              .slice(offset, offset + limit)
+              .map((e) => structuredClone(e.data) as R);
+          },
+
+          async deleteRecord(collection: string, id: string): Promise<boolean> {
+            const col = validateIdentifier(collection, "collection");
+            const recId = validateIdentifier(id, "record id");
+            const bucket = orgCollections[col];
+            if (!bucket || !(recId in bucket)) {
+              return false;
+            }
+            delete bucket[recId];
+            sandboxStore.set(orgId, orgCollections);
+            return true;
+          },
+
+          async appendNdjson(): Promise<void> {
+            // Sandbox sessions stay strictly in bounded RAM.
+          },
+        };
+
+        return fn(ctx);
+      }
 
       if (storageMode === "postgres" && pool) {
         const client = await pool.connect();
@@ -558,9 +661,12 @@ export function createAmosDb(options: AmosDbOptions = {}): AmosDb {
         ok: true,
         service: meta.service ?? "amos-app",
         version: meta.version ?? "1.0.0",
+        mode: meta.mode ?? "sandbox",
         storageMode,
         databaseConfigured: hasPostgres,
         demoMode: process.env.AMOS_DEMO_MODE === "1",
+        activeSandboxSessions: sandboxStore.size(),
+        maxSandboxSessions: sandboxStore.maxSessions,
         receiptSchema: "amos.receipt.v2",
         timestamp: new Date().toISOString(),
         ...(meta.extra ?? {}),

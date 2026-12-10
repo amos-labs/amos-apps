@@ -42,7 +42,7 @@
       "X-Amos-Identity",
       "Authorization"
     ],
-    "jwks_url": "https://app.amoslabs.com/.well-known/jwks.json",
+    "jwks_url": "https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json",
     "required_entitlement": "app.access",
     "fail_closed": true,
     "demo_mode_opt_in": "AMOS_DEMO_MODE=1"
@@ -51,7 +51,7 @@
     "currency": "USD",
     "billing_provider": "stripe_connect",
     "summary": "$149/mo solo · $299/mo small firm (2–20 attorneys)",
-    "checkout_url": "https://marketplace.amoslabs.com/apps/law-firm-matter-kit",
+    "checkout_url": "https://buy.stripe.com/28EaEXfyI7BN0dJ1jX5os00",
     "plans": [
       {
         "id": "solo",
@@ -93,7 +93,7 @@
     "mcp_jsonrpc_2_0"
   ],
   "governance_rails": {
-    "auth_policy": "All write REST endpoints and MCP write tools require a verified AMOS JWT (JWKS or HS256 via X-Amos-Identity or Authorization: Bearer) with active 'app.access' entitlement. Unauthenticated writes fail closed with HTTP 401/403 unless explicit preview opt-in AMOS_DEMO_MODE=1 is configured.",
+    "auth_policy": "Authenticated requests (X-Amos-Identity or Authorization: Bearer JWT with active 'app.access' entitlement) scope all reads and writes strictly to that firm's org_id via PostgreSQL FORCE RLS. Unauthenticated browser visitors receive an isolated per-session HttpOnly sandbox cookie (amos_sandbox_sid, bounded 250-session LRU, 2h TTL). MCP write tools (/api/mcp) strictly require valid JWT/Bearer auth unless explicit X-Amos-Sandbox header or AMOS_DEMO_MODE=1 is passed.",
     "external_email_policy": "NEVER auto-send engagement letters, retainer follow-ups, conflict waivers, or digests externally. All outbound client communications MUST enter pending_approval in amos_approval_queue and require explicit human partner Approve & Send.",
     "conflict_check_policy": "All adversarial matters MUST undergo conflict screening against active clients, former matters, and opposing parties before engagement dispatch. Flagged conflicts queue a partner conflict_override approval and require documented Model Rule 1.9 waiver clearance.",
     "audit_policy": "Every state-mutating action persists a canonical AMOS OperationReceipt v2 (amos.receipt.v2) with deterministic SHA-256 receipt_hash inside PostgreSQL FORCE RLS storage."
@@ -114,6 +114,6 @@
     "amos_labs": "https://amoslabs.com",
     "amos_marketplace": "https://marketplace.amoslabs.com",
     "amos_whitepaper": "https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md",
-    "marketplace_kit": "https://marketplace.amoslabs.com/apps/law-firm-matter-kit"
+    "marketplace_kit": "https://buy.stripe.com/28EaEXfyI7BN0dJ1jX5os00"
   }
 }

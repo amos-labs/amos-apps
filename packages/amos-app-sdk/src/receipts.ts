@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { AmosDb, StorageMode } from "./db.js";
+import { isSandboxOrgId } from "./sandbox.js";
 
 export type ScopeClassification =
   | "read_only"
@@ -394,7 +395,7 @@ export async function persistAndEmitReceipt(
   const platformUrl = opts.platformUrl ?? process.env.AMOS_PLATFORM_URL;
   const platformApiKey = opts.platformApiKey ?? process.env.AMOS_PLATFORM_API_KEY;
 
-  if (!platformUrl || !platformApiKey) {
+  if (!platformUrl || !platformApiKey || (isSandboxOrgId(receipt.org_id) && !opts.platformUrl)) {
     return {
       stored: true,
       storageMode: db.storageMode,

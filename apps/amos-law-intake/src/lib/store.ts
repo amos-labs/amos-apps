@@ -1,6 +1,9 @@
 import {
   createApprovalRequest,
   createOperationReceiptV2,
+  generateWithAmosQwen,
+  getApprovalRequest,
+  isSandboxOrgId,
   listApprovalRequests,
   listReceipts,
   persistAndEmitReceipt,
@@ -8,7 +11,9 @@ import {
   type ApprovalFeedbackSignal,
   type ApprovalPlatformOptions,
   type ApprovalRequestRecord,
+  type ForwardedAuthHeaders,
   type OperationReceiptV2,
+  type ResolveApprovalOptions,
 } from "@amos/app-sdk";
 import { APP_SLUG, buildMatterRetainerUrl } from "./config.ts";
 import { DEMO_ORG_ID, ensureAppSchema, getDb } from "./amos.ts";
@@ -74,7 +79,7 @@ export interface IntakeRecord {
   stage: IntakeStage;
   estimatedRetainerCents: number;
   assignedAttorney: string;
-  source: "client_portal" | "referral" | "mcp_agent" | "phone_intake";
+  source: "public_portal" | "client_portal" | "referral" | "mcp_agent" | "phone_intake";
   conflictCheck: ConflictCheckResult | null;
   stripeRetainerUrl: string;
   createdAt: string;
@@ -107,6 +112,9 @@ export interface ApprovalItem {
   receiptId?: string;
   platformInboxId?: string | null;
   payloadDigest?: string;
+  initialSubject?: string;
+  initialDraftBody?: string;
+  wasEdited?: boolean;
 }
 
 export interface OperationReceipt {
@@ -501,6 +509,17 @@ function toApprovalItem(record: ApprovalRequestRecord): ApprovalItem {
     receiptId: record.receipt_id ?? undefined,
     platformInboxId: record.platform_inbox_id,
     payloadDigest: record.payload_digest,
+    initialSubject:
+      typeof (record.initial_payload as Partial<LawApprovalPayload> | undefined)?.subject ===
+      "string"
+        ? (record.initial_payload as Partial<LawApprovalPayload>).subject
+        : payload.subject ?? record.title,
+    initialDraftBody:
+      typeof (record.initial_payload as Partial<LawApprovalPayload> | undefined)?.draftBody ===
+      "string"
+        ? (record.initial_payload as Partial<LawApprovalPayload>).draftBody
+        : payload.draftBody ?? record.summary,
+    wasEdited: Boolean(record.was_edited),
   };
 }
 
@@ -565,7 +584,7 @@ async function ensureOrgInitialized(orgId: string): Promise<void> {
 
   if (alreadySeeded) return;
 
-  if (orgId !== DEMO_ORG_ID) {
+  if (orgId !== DEMO_ORG_ID && !isSandboxOrgId(orgId)) {
     await db.withOrg(orgId, async (ctx) => {
       const existingCounters = await ctx.getRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY);
       if (!existingCounters) {
@@ -738,9 +757,10 @@ Vanguard & Sterling LLP`,
   }
 
   // Seed baseline canonical OperationReceipt v2 entries for demo history
+  const rcptPrefix = orgId === DEMO_ORG_ID ? "rcpt_seed" : `rcpt_${orgId}_seed`;
   const seedReceipts = [
     createOperationReceiptV2({
-      receiptId: "rcpt_seed_0089",
+      receiptId: `${rcptPrefix}_0089`,
       orgId,
       actor: "Public Intake Portal",
       operation: "intake.created",
@@ -763,7 +783,7 @@ Vanguard & Sterling LLP`,
       createdAt: "2026-12-09T14:20:00Z",
     }),
     createOperationReceiptV2({
-      receiptId: "rcpt_seed_0088",
+      receiptId: `${rcptPrefix}_0088`,
       orgId,
       actor: "Claire Holloway, Esq.",
       operation: "conflict_check.completed",
@@ -786,7 +806,7 @@ Vanguard & Sterling LLP`,
       createdAt: "2026-12-08T20:05:00Z",
     }),
     createOperationReceiptV2({
-      receiptId: "rcpt_seed_0087",
+      receiptId: `${rcptPrefix}_0087`,
       orgId,
       actor: "AMOS Conflict Triage Agent",
       operation: "conflict_check.flagged",
@@ -1548,6 +1568,7 @@ export async function queueEngagementLetter(params: {
   customNotes?: string;
   draftedBy?: string;
   actorType?: OperationReceipt["actorType"];
+  authHeaders?: ForwardedAuthHeaders;
   approvalOptions?: ApprovalPlatformOptions;
 }): Promise<{
   approval: ApprovalItem;
@@ -1652,7 +1673,7 @@ export async function queueEngagementLetter(params: {
     ? `\nAdditional Scope Notes:\n${params.customNotes.trim()}\n`
     : "";
 
-  const draftBody = `Dear ${intake.clientName},
+  const deterministicBody = `Dear ${intake.clientName},
 
 Thank you for contacting Vanguard & Sterling LLP regarding ${intake.matterTitle} (${intake.matterNumber}). ${conflictLine}
 
@@ -1668,6 +1689,31 @@ Per state bar rules, no attorney-client relationship is formed until the engagem
 Sincerely,
 ${intake.assignedAttorney}
 Vanguard & Sterling LLP`;
+
+  const qwenDraft = await generateWithAmosQwen({
+    appSlug: APP_SLUG,
+    taskFamily: `${APP_SLUG}.${actionType}`,
+    systemPrompt:
+      "You are a legal intake operations assistant drafting a concise, Bar-compliant client engagement letter or retainer follow-up for partner review. Always include the exact matter number, conflict check status line, exact trust retainer dollar amount, exact retainer payment URL, and the state bar disclaimer that representation begins only upon signed agreement and cleared retainer.",
+    userPrompt: [
+      `Action Type: ${actionType}`,
+      `Client: ${intake.clientName} (${intake.clientEmail})`,
+      `Matter: ${intake.matterTitle} (${intake.matterNumber})`,
+      `Practice Area: ${intake.practiceArea}`,
+      `Assigned Attorney: ${intake.assignedAttorney}`,
+      `Conflict Status Note: ${conflictLine}`,
+      `Summary: ${intake.summary}`,
+      extraNote ? `Additional Notes: ${extraNote.trim()}` : "",
+      `Retainer Amount USD: $${retainerUsd}`,
+      `Retainer Checkout URL: ${stripeRetainerUrl}`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    authHeaders: params.authHeaders,
+    fallback: () => deterministicBody,
+  });
+
+  const draftBody = qwenDraft.output;
 
   const seq = await allocateSeq(orgId, "nextApprovalSeq");
   const id = `apr-${seq}`;
@@ -1686,6 +1732,7 @@ Vanguard & Sterling LLP`;
       scopeClassification: "data_modifying",
       requestedBy: draftedBy,
       targetRef: intake.id,
+      citedProcedures: qwenDraft.citedProcedures,
       guardrails: ["partner_approval_gate", "no_auto_external_dispatch"],
       payload: {
         intakeId: intake.id,
@@ -1724,7 +1771,11 @@ export async function approveQueuedItem(params: {
   approvalId: string;
   partnerName?: string;
   rationale?: string;
-  approvalOptions?: ApprovalPlatformOptions;
+  editedPayload?: Record<string, unknown>;
+  editedSubject?: string;
+  editedDraftBody?: string;
+  authHeaders?: ForwardedAuthHeaders;
+  approvalOptions?: ResolveApprovalOptions;
 }): Promise<{
   approval: ApprovalItem;
   approvalRecord: ApprovalRequestRecord;
@@ -1732,6 +1783,7 @@ export async function approveQueuedItem(params: {
   receipt: OperationReceipt;
   operationReceipt: OperationReceiptV2;
   feedbackSignal: ApprovalFeedbackSignal;
+  wasEdited: boolean;
   forwarded: boolean;
 }> {
   const orgId = params.orgId ?? DEMO_ORG_ID;
@@ -1742,13 +1794,45 @@ export async function approveQueuedItem(params: {
   const rationale =
     params.rationale?.trim() || "Partner reviewed draft, conflict status, and retainer link.";
 
+  let mergedEditedPayload: Record<string, unknown> | undefined = params.editedPayload;
+  if (
+    !mergedEditedPayload &&
+    (params.editedSubject !== undefined || params.editedDraftBody !== undefined)
+  ) {
+    const existing = await getApprovalRequest(db, orgId, params.approvalId);
+    if (existing) {
+      mergedEditedPayload = {
+        ...existing.payload,
+        ...(params.editedSubject !== undefined
+          ? { subject: params.editedSubject.trim() || existing.payload.subject }
+          : {}),
+        ...(params.editedDraftBody !== undefined
+          ? { draftBody: params.editedDraftBody }
+          : {}),
+      };
+    }
+  } else if (mergedEditedPayload) {
+    const existing = await getApprovalRequest(db, orgId, params.approvalId);
+    if (existing) {
+      mergedEditedPayload = {
+        ...existing.payload,
+        ...mergedEditedPayload,
+      };
+    }
+  }
+
   const resolved = await resolveApprovalRequest(
     db,
     params.approvalId,
     "approved",
     partnerName,
     rationale,
-    { orgId, ...(params.approvalOptions ?? {}) }
+    {
+      orgId,
+      editedPayload: mergedEditedPayload,
+      authHeaders: params.authHeaders,
+      ...(params.approvalOptions ?? {}),
+    }
   );
 
   const approvalItem = toApprovalItem(resolved.approval);
@@ -1795,6 +1879,7 @@ export async function approveQueuedItem(params: {
     },
     operationReceipt: resolved.receipt,
     feedbackSignal: resolved.feedbackSignal,
+    wasEdited: resolved.wasEdited,
     forwarded: resolved.forwarded,
   };
 }
@@ -1804,7 +1889,8 @@ export async function rejectQueuedItem(params: {
   approvalId: string;
   partnerName?: string;
   reason?: string;
-  approvalOptions?: ApprovalPlatformOptions;
+  authHeaders?: ForwardedAuthHeaders;
+  approvalOptions?: ResolveApprovalOptions;
 }): Promise<{
   approval: ApprovalItem;
   approvalRecord: ApprovalRequestRecord;
@@ -1826,7 +1912,7 @@ export async function rejectQueuedItem(params: {
     "denied",
     partnerName,
     reason,
-    { orgId, ...(params.approvalOptions ?? {}) }
+    { orgId, authHeaders: params.authHeaders, ...(params.approvalOptions ?? {}) }
   );
 
   const approvalItem = toApprovalItem(resolved.approval);

@@ -1,25 +1,33 @@
 import { AmosAuthError, listReceipts } from "@amos/app-sdk";
 import {
-  authenticateWriteRequest,
   ensureAppSchema,
   getDb,
+  jsonWithSession,
+  resolveSessionRequest,
 } from "../../../lib/amos.ts";
+import { getDashboardSnapshot } from "../../../lib/store.ts";
 
 export async function GET(request: Request) {
   try {
     await ensureAppSchema();
-    const { identity, demo } = await authenticateWriteRequest(request);
+    const session = await resolveSessionRequest(request);
     const db = getDb();
 
-    const receipts = await listReceipts(db, identity.orgId, { limit: 100 });
-    return Response.json({
-      ok: true,
-      orgId: identity.orgId,
-      storageMode: db.storageMode,
-      receiptSchema: "amos.receipt.v2",
-      ...(demo ? { demo: true } : {}),
-      receipts,
-    });
+    // Ensure sandbox sessions have their baseline demo dataset seeded cleanly on first visit.
+    await getDashboardSnapshot(session.orgId);
+
+    const receipts = await listReceipts(db, session.orgId, { limit: 100 });
+    return jsonWithSession(
+      {
+        ok: true,
+        orgId: session.orgId,
+        storageMode: db.storageMode,
+        receiptSchema: "amos.receipt.v2",
+        ...(session.demo ? { demo: true } : {}),
+        receipts,
+      },
+      session
+    );
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     return Response.json(

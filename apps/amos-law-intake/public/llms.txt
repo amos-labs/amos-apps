@@ -6,11 +6,11 @@
 - **Version:** 1.0.0
 - **Product Shape:** `standalone-app` (AMOS ecosystem)
 - **Pricing:** $149/mo solo · $299/mo small firm (2–20 attorneys)
-- **Checkout / Marketplace:** https://marketplace.amoslabs.com/apps/law-firm-matter-kit
+- **Checkout / Marketplace:** https://buy.stripe.com/28EaEXfyI7BN0dJ1jX5os00
 - **AMOS Ecosystem:** https://amoslabs.com | https://marketplace.amoslabs.com
 
 ## Authentication, Governance & Receipts
-- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
+- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
 - **Required Entitlement:** `app.access` (fail-closed HTTP 401/403; explicit preview opt-in via `AMOS_DEMO_MODE=1`)
 - **Receipt Schema:** `amos.receipt.v2` (canonical OperationReceipt v2 with deterministic SHA-256 `receipt_hash`)
 - **Approvals:** High-impact external actions enter the Human Approval Queue and sync to AMOS Portfolio Inbox.

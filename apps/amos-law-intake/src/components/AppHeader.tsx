@@ -14,12 +14,14 @@ interface AppHeaderProps {
   activePath: "/" | "/intake";
   stripeCheckoutUrl: string;
   pendingApprovalCount?: number;
+  sessionMode?: "sandbox" | "authenticated";
 }
 
 export function AppHeader({
   activePath,
   stripeCheckoutUrl,
   pendingApprovalCount = 0,
+  sessionMode = "sandbox",
 }: AppHeaderProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur-md">
@@ -76,6 +78,28 @@ export function AppHeader({
           </Link>
 
           <div className="hidden h-5 w-px bg-slate-800 md:block" />
+
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+              sessionMode === "authenticated"
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                : "border-amber-500/35 bg-amber-500/10 text-amber-200"
+            }`}
+            title={
+              sessionMode === "authenticated"
+                ? "Scoped to your verified AMOS firm tenant (PostgreSQL FORCE RLS)"
+                : "Isolated per-visitor sandbox session (changes do not affect other visitors)"
+            }
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                sessionMode === "authenticated" ? "bg-emerald-400" : "bg-amber-400"
+              }`}
+            />
+            {sessionMode === "authenticated"
+              ? "Firm RLS · Authenticated"
+              : "Live Sandbox · Isolated Session"}
+          </span>
 
           <a
             href="/.well-known/agent.json"

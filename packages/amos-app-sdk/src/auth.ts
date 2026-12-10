@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
-export const DEFAULT_AMOS_JWKS_URL = "https://app.amoslabs.com/.well-known/jwks.json";
+export const DEFAULT_AMOS_JWKS_URL =
+  "https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json";
 export const DEFAULT_JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export type AmosAuthMode = "jwks" | "shared_secret" | "demo";
@@ -42,7 +43,7 @@ export interface RequestLike {
 }
 
 export interface VerifyAmosRequestOptions {
-  /** JWKS endpoint URL. Defaults to process.env.AMOS_JWKS_URL or https://app.amoslabs.com/.well-known/jwks.json */
+  /** JWKS endpoint URL. Defaults to process.env.AMOS_JWKS_URL or https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json */
   jwksUrl?: string;
   /** Optional static JWKS document (skips network fetch when provided; ideal for tests or air-gapped verification). */
   jwks?: JwksDocument;
@@ -64,6 +65,11 @@ export interface VerifyAmosRequestOptions {
    * Invalid or expired tokens are ALWAYS rejected with 401 even when demo mode is enabled.
    */
   allowDemoMode?: boolean;
+  /**
+   * Allow explicit `X-Amos-Sandbox: 1` or `X-Amos-Sandbox-Session: <uuid>` header to run in isolated sandbox mode
+   * (useful for explicit sandbox MCP tool testing while keeping default unauthenticated MCP writes fail-closed).
+   */
+  allowSandboxHeader?: boolean;
   /** Org ID assigned in explicit demo mode. */
   demoOrgId?: string;
   /** User ID assigned in explicit demo mode. */
@@ -475,13 +481,31 @@ export async function verifyAmosRequest(
 ): Promise<AmosIdentity> {
   const token = extractToken(req);
 
+  const sandboxHeaderVal =
+    opts.allowSandboxHeader !== false
+      ? getHeader(req, "x-amos-sandbox-session") ?? getHeader(req, "x-amos-sandbox")
+      : null;
+  const explicitSandboxFlag =
+    opts.allowSandboxHeader === true &&
+    Boolean(
+      sandboxHeaderVal &&
+        sandboxHeaderVal !== "0" &&
+        sandboxHeaderVal.toLowerCase() !== "false"
+    );
+
   const demoModeEnabled =
     opts.allowDemoMode === true ||
+    explicitSandboxFlag ||
     (opts.allowDemoMode !== false && process.env.AMOS_DEMO_MODE === "1");
 
   if (!token) {
     if (demoModeEnabled) {
-      const demoOrgId = opts.demoOrgId ?? "org_demo_sandbox";
+      const cleanSid =
+        sandboxHeaderVal && /^[A-Za-z0-9_-]{8,64}$/.test(sandboxHeaderVal)
+          ? sandboxHeaderVal
+          : null;
+      const demoOrgId =
+        opts.demoOrgId ?? (cleanSid ? `sandbox_${cleanSid}` : "org_demo_sandbox");
       return {
         orgId: demoOrgId,
         tenantId: demoOrgId,

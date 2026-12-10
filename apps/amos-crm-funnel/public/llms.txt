@@ -1,27 +1,29 @@
 # AMOS CRM & Marketing Funnel (`amos-crm-funnel`)
 
-> Fast, governed standalone CRM, human-approved SES campaign studio, and first-party Stripe Connect revenue attribution for SMBs, agencies, and AMOS micro-business operators.
+> Standalone AI-operated CRM, human-approved SES campaign studio with Edit-before-Approve learning episodes, and first-party Stripe Connect revenue attribution workspace backed by PostgreSQL FORCE RLS and canonical SHA-256 OperationReceipt v2 audit logs.
 
-- **Slug:** `amos-crm-funnel`
-- **Product Shape:** `standalone-app`
-- **Ecosystem:** `amos`
+## Pricing & Ecosystem
+- **Version:** 1.0.0
+- **Product Shape:** `standalone-app` (AMOS ecosystem)
 - **Pricing:** Included with AMOS · $79/mo standalone commercial license
-- **Checkout / Listing:** https://marketplace.amoslabs.com/apps/amos-crm-marketing
+- **Checkout / Marketplace:** https://buy.stripe.com/9B63cvaeocW7bWr9Qt5os02
+- **AMOS Ecosystem:** https://amoslabs.com | https://marketplace.amoslabs.com
 
-## Core Capabilities
-1. **Pipeline & Leads (`/`, `/api/leads`):** 4-stage Kanban board (`new`, `contacted`, `proposal`, `won`) with drag-free one-click stage advancement, deal value tracking, first-party source attribution (`Organic`, `X/LinkedIn`, `Referral`, `Direct`), and instant lead creation.
-2. **Campaign Studio & Human Approval Gate (`/`, `/api/campaigns`):** Draft email/nurture campaigns to live segments (`all_leads`, `quiet_30d`, `proposals_open`). Every draft enters `pending_approval` and requires explicit human click to approve & dispatch via verified SES domains (`mail.amoslabs.com`), emitting an immutable governance receipt.
-3. **Attribution & Revenue Dashboard (`/`):** Real-time first-party source attribution table tied directly to Stripe Connect conversions and MRR.
-4. **JSON-RPC 2.0 MCP Server (`/api/mcp`):** Exposes 4 native tools (`list_leads`, `upsert_lead`, `draft_campaign`, `get_funnel_metrics`) for AMOS agents and external MCP clients.
+## Authentication, Governance & Receipts
+- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
+- **Required Entitlement:** `app.access` (fail-closed HTTP 401/403; explicit preview opt-in via `AMOS_DEMO_MODE=1`)
+- **Receipt Schema:** `amos.receipt.v2` (canonical OperationReceipt v2 with deterministic SHA-256 `receipt_hash`)
+- **Approvals:** High-impact external actions enter the Human Approval Queue and sync to AMOS Portfolio Inbox.
 
-## Agent & Operator Endpoints
-- Agent Card: `/.well-known/agent.json`
-- Full Agent Runbook: `/agent-context.md`
-- Health Check: `GET /api/health`
-- MCP Endpoint: `POST /api/mcp` (JSON-RPC 2.0)
-- REST APIs: `/api/leads`, `/api/campaigns`, `/api/receipts`
+## Entrypoints
+- `/` — Web workspace & operational dashboard
+- `/api/health` — Live health & truthful storage mode probe (`postgres` | `file-dev`)
+- `/api/mcp` — Authenticated JSON-RPC 2.0 MCP server
+- `/.well-known/agent.json` — Machine-readable Agent Card
+- `/llms.txt` — This orientation document
 
-## Ecosystem Links
-- AMOS Labs: https://amoslabs.com
-- AMOS Marketplace: https://marketplace.amoslabs.com
-- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md
+## MCP Tools
+- `list_leads` (read): List CRM leads from AMOS CRM & Marketing Funnel with optional filtering by stage, attribution source, or nurture segment.
+- `upsert_lead` (write): Create a new lead or update an existing lead matched by id or email. Emits a canonical SHA-256 OperationReceipt v2 and links Stripe Connect attribution when moved to 'won'.
+- `draft_campaign` (write): Draft an email or nurture campaign to a CRM segment (all_leads, quiet_30d, proposals_open) via AMOS Qwen4 with deterministic fallback. Always parks in pending_approval inside amos_approval_queue for explicit human review or Edit-before-Approve.
+- `get_funnel_metrics` (read): Return real-time funnel pipeline value, stage breakdown, first-party Stripe Connect revenue attribution by source, win rate, and pending human approval counts.

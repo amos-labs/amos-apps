@@ -1,3 +1,9 @@
+import type {
+  AmosSessionMode,
+  ApprovalRequestRecord,
+  OperationReceiptV2,
+} from "@amos/app-sdk";
+
 export type OpportunityType = "completed_job" | "dead_quote" | "missed_call";
 
 export type OpportunityStatus = "new" | "drafted" | "sent" | "won" | "skipped";
@@ -31,6 +37,7 @@ export interface Opportunity {
   updatedAt: string;
   wonAt?: string;
   reviewRating?: number;
+  orderIndex?: number;
 }
 
 export interface ApprovalDraft {
@@ -43,17 +50,26 @@ export interface ApprovalDraft {
   channel: Channel;
   subject?: string;
   body: string;
+  initialSubject?: string;
+  initialBody?: string;
+  wasEdited?: boolean;
   offerSummary?: string;
   status: DraftStatus;
   requestedBy: "operator_ui" | "amos_mcp";
+  generationSource?: "amos-qwen4" | "deterministic-fallback" | "custom-input";
+  citedProcedures?: string[];
   createdAt: string;
   decidedAt?: string;
   decidedBy?: string;
+  decisionRationale?: string;
   receiptId?: string;
+  receiptHash?: string;
+  orderIndex?: number;
 }
 
 export interface ReceiptLogEntry {
   id: string;
+  receiptHash?: string;
   action: ReceiptAction;
   opportunityId: string;
   draftId?: string;
@@ -64,7 +80,9 @@ export interface ReceiptLogEntry {
   actor: string;
   summary: string;
   revenueImpactUsd?: number;
+  wasEdited?: boolean;
   timestamp: string;
+  orderIndex?: number;
 }
 
 export interface MondayScorecard {
@@ -83,8 +101,12 @@ export interface MondayScorecard {
 }
 
 export interface WinbackSnapshot {
+  mode?: AmosSessionMode;
+  orgId?: string;
   opportunities: Opportunity[];
   drafts: ApprovalDraft[];
   receipts: ReceiptLogEntry[];
+  approvals?: ApprovalRequestRecord[];
+  operationReceipts?: OperationReceiptV2[];
   scorecard: MondayScorecard;
 }

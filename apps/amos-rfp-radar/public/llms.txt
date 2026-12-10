@@ -1,30 +1,29 @@
-# AMOS RFP Radar (`amos-rfp-radar`)
-> RFP Opportunity Radar & Bid-Prep Desk — standalone AMOS micro-business for GovCon, commercial contractors, law firms, agencies, and training academies.
+# RFP Opportunity Radar & Bid-Prep Desk (`amos-rfp-radar`)
 
-## What This App Does
-`amos-rfp-radar` provides a visual bid board, amendment delta inspector, SOW/PWS evidence packet checklist, and human-gated Go/No-Go approval desk sitting cleanly on top of AMOS Managed Platform's 11 live `rfp_research` MCP tools and 4 deterministic automation templates:
-- `rfp_opportunity_monitor` (`poll_rfp_search`) — NAICS-matched SAM.gov, state, county, municipal & cooperative radar polling
-- `rfp_amendment_monitor` (`recheck_rfp_notices`) — Portal diff checks for Q&A addenda, scope changes & deadline shifts
-- `rfp_evidence_monitor` (`collect_rfp_notice_evidence`) — SOW/PWS/pricing/bonding packet ingestion with SHA-256 checksums
-- `rfp_research_dispatch` (`dispatch_rfp_research`) — Go/No-Go capture brief synthesis (always parks in `pending_approval`)
+> AI-operated visual RFP opportunity radar, amendment delta monitor, SOW/PWS evidence packet desk, and human-gated Go/No-Go bid dispatch workspace built on AMOS Managed Platform's 11 rfp_research MCP tools and 4 deterministic automation templates (rfp_opportunity_monitor, rfp_amendment_monitor, rfp_evidence_monitor, rfp_research_dispatch) with Edit-before-Approve preference learning and canonical OperationReceipt v2 audit logs.
 
-## Governance Guarantee
-AI agents NEVER commit bid resources or submit proposals externally. Every Go/No-Go brief parks in `pending_approval` until a human principal clicks **Approve Bid Dispatch** or **No-Go Archive**, emitting an immutable SHA-256 `OperationReceipt`.
+## Pricing & Ecosystem
+- **Version:** 1.0.0
+- **Product Shape:** `standalone-app` (AMOS ecosystem)
+- **Pricing:** $199/mo Growth · $399/mo GovCon & Enterprise (Stripe Connect via AMOS Marketplace)
+- **Checkout / Marketplace:** https://buy.stripe.com/4gM14ngCMbS32lRbYB5os05
+- **AMOS Ecosystem:** https://amoslabs.com | https://marketplace.amoslabs.com
 
-## Key Endpoints
-- UI Workspace: `/`
-- Health Check: `GET /api/health`
-- REST API: `GET / POST / PATCH /api/rfps`
-- MCP JSON-RPC 2.0: `POST /api/mcp` (`list_rfp_opportunities`, `track_rfp_notice`, `collect_notice_evidence`, `queue_go_nogo_brief`)
-- Agent Card: `/.well-known/agent.json`
-- Full Operational Runbook: `/agent-context.md`
+## Authentication, Governance & Receipts
+- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
+- **Required Entitlement:** `app.access` (fail-closed HTTP 401/403; explicit preview opt-in via `AMOS_DEMO_MODE=1`)
+- **Receipt Schema:** `amos.receipt.v2` (canonical OperationReceipt v2 with deterministic SHA-256 `receipt_hash`)
+- **Approvals:** High-impact external actions enter the Human Approval Queue and sync to AMOS Portfolio Inbox.
 
-## Pricing
-- Growth: `$199/mo`
-- GovCon & Enterprise: `$399/mo`
-- Checkout / Marketplace: https://marketplace.amoslabs.com/apps/amos-rfp-radar
+## Entrypoints
+- `/` — Web workspace & operational dashboard
+- `/api/health` — Live health & truthful storage mode probe (`postgres` | `file-dev`)
+- `/api/mcp` — Authenticated JSON-RPC 2.0 MCP server
+- `/.well-known/agent.json` — Machine-readable Agent Card
+- `/llms.txt` — This orientation document
 
-## Ecosystem
-- AMOS Labs: https://amoslabs.com
-- AMOS Marketplace: https://marketplace.amoslabs.com
-- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md
+## MCP Tools
+- `list_rfp_opportunities` (read): List tracked federal, state, municipal, county, and regional RFP opportunities with NAICS codes, fit scores, amendment alerts, evidence readiness, and current workspace KPIs.
+- `track_rfp_notice` (write): Register a new SAM.gov, state, municipal, or county RFP solicitation into the radar board for deterministic amendment monitoring and evidence collection.
+- `collect_notice_evidence` (write): Run the deterministic AMOS rfp_evidence_monitor template on a tracked RFP to ingest pending/missing SOW, PWS, pricing, and Q&A addendum packets with SHA-256 digests.
+- `queue_go_nogo_brief` (write): Run the AMOS rfp_research_dispatch template to synthesize a structured Go/No-Go capture brief and park it in pending_approval for human principal sign-off.

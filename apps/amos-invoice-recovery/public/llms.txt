@@ -6,11 +6,11 @@
 - **Version:** 1.0.0
 - **Product Shape:** `standalone-app` (AMOS ecosystem)
 - **Pricing:** $99/mo Starter · $199/mo Pro Shop (Stripe Connect via AMOS Marketplace)
-- **Checkout / Marketplace:** https://marketplace.amoslabs.com/apps/amos-invoice-recovery
+- **Checkout / Marketplace:** https://buy.stripe.com/4gM7sL86g8FR9Oj1jX5os01
 - **AMOS Ecosystem:** https://amoslabs.com | https://marketplace.amoslabs.com
 
 ## Authentication, Governance & Receipts
-- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
+- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
 - **Required Entitlement:** `app.access` (fail-closed HTTP 401/403; explicit preview opt-in via `AMOS_DEMO_MODE=1`)
 - **Receipt Schema:** `amos.receipt.v2` (canonical OperationReceipt v2 with deterministic SHA-256 `receipt_hash`)
 - **Approvals:** High-impact external actions enter the Human Approval Queue and sync to AMOS Portfolio Inbox.

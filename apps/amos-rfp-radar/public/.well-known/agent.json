@@ -3,45 +3,81 @@
   "name": "RFP Opportunity Radar & Bid-Prep Desk",
   "slug": "amos-rfp-radar",
   "version": "1.0.0",
+  "description": "AI-operated visual RFP opportunity radar, amendment delta monitor, SOW/PWS evidence packet desk, and human-gated Go/No-Go bid dispatch workspace built on AMOS Managed Platform's 11 rfp_research MCP tools and 4 deterministic automation templates (rfp_opportunity_monitor, rfp_amendment_monitor, rfp_evidence_monitor, rfp_research_dispatch) with Edit-before-Approve preference learning and canonical OperationReceipt v2 audit logs.",
   "product_shape": "standalone-app",
   "ecosystem": "amos",
-  "description": "AI-operated visual RFP opportunity radar, amendment delta monitor, SOW/PWS evidence packet desk, and human-gated Go/No-Go bid dispatch workspace built on top of AMOS Managed Platform's 11 live rfp_research MCP tools and 4 deterministic automation templates.",
-  "target_buyers": [
-    "GovCon prime & sub contractors",
-    "Commercial roofing & construction contractors",
-    "Public-sector law firms & compliance practices",
-    "Digital agencies & systems integrators",
-    "Public safety & law enforcement training academies"
+  "target_buyer": "GovCon prime & sub contractors, commercial roofing & construction contractors, public-sector law firms, digital agencies, and public safety training academies",
+  "receipt_schema": "amos.receipt.v2",
+  "mcp_endpoint": "/api/mcp",
+  "mcp_protocol": "jsonrpc-2.0",
+  "mcp_tools": [
+    {
+      "name": "list_rfp_opportunities",
+      "description": "List tracked federal, state, municipal, county, and regional RFP opportunities with NAICS codes, fit scores, amendment alerts, evidence readiness, and current workspace KPIs.",
+      "access": "read",
+      "governance": "read_only"
+    },
+    {
+      "name": "track_rfp_notice",
+      "description": "Register a new SAM.gov, state, municipal, or county RFP solicitation into the radar board for deterministic amendment monitoring and evidence collection.",
+      "access": "write",
+      "governance": "authenticated_receipted_write"
+    },
+    {
+      "name": "collect_notice_evidence",
+      "description": "Run the deterministic AMOS rfp_evidence_monitor template on a tracked RFP to ingest pending/missing SOW, PWS, pricing, and Q&A addendum packets with SHA-256 digests.",
+      "access": "write",
+      "governance": "authenticated_receipted_write"
+    },
+    {
+      "name": "queue_go_nogo_brief",
+      "description": "Run the AMOS rfp_research_dispatch template to synthesize a structured Go/No-Go capture brief and park it in pending_approval for human principal sign-off.",
+      "access": "write",
+      "governance": "principal_approval_required"
+    }
   ],
+  "auth": {
+    "type": "jwt_jwks_or_hs256",
+    "headers": [
+      "X-Amos-Identity",
+      "Authorization"
+    ],
+    "jwks_url": "https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json",
+    "required_entitlement": "app.access",
+    "fail_closed": true,
+    "demo_mode_opt_in": "AMOS_DEMO_MODE=1"
+  },
   "pricing": {
     "currency": "USD",
     "billing_provider": "stripe_connect",
-    "summary": "$199/mo growth · $399/mo GovCon & enterprise",
+    "summary": "$199/mo Growth · $399/mo GovCon & Enterprise (Stripe Connect via AMOS Marketplace)",
+    "checkout_url": "https://buy.stripe.com/4gM14ngCMbS32lRbYB5os05",
     "plans": [
       {
         "id": "growth",
         "name": "Growth",
         "price_monthly_usd": 199,
-        "includes": [
+        "seats": "Up to 40 active NAICS / municipal monitors",
+        "features": [
           "Up to 40 active NAICS / state / municipal RFP monitors",
-          "Deterministic amendment delta alerts",
-          "Automated SOW/PWS evidence packet hashing",
-          "Principal Go/No-Go approval queue & OperationReceipt log"
+          "Deterministic amendment delta alerts (rfp_amendment_monitor)",
+          "Automated SOW/PWS evidence packet SHA-256 hashing",
+          "Principal Edit-before-Approve Go/No-Go queue & OperationReceipt v2 ledger"
         ]
       },
       {
         "id": "govcon-enterprise",
         "name": "GovCon & Enterprise",
         "price_monthly_usd": 399,
-        "includes": [
+        "seats": "Unlimited feeds & multi-principal capture desk",
+        "features": [
           "Unlimited SAM.gov, state, county & cooperative feeds",
           "Full 11-tool AMOS Managed Platform rfp_research MCP bridge",
-          "Multi-principal approval routing & auditor receipt export",
+          "PostgreSQL FORCE RLS multi-tenant isolation & Portfolio Inbox sync",
           "Dedicated custom NAICS scoring profiles & capture team seats"
         ]
       }
-    ],
-    "checkout_url": "https://marketplace.amoslabs.com/apps/amos-rfp-radar"
+    ]
   },
   "capabilities": [
     "sam_gov_and_municipal_rfp_tracking",
@@ -50,90 +86,25 @@
     "sow_pws_evidence_collection_and_hashing",
     "go_nogo_capture_brief_synthesis",
     "human_principal_approval_queue",
-    "immutable_operation_receipts",
+    "edit_before_approve_preference_learning",
+    "amos_receipt_v2",
+    "postgres_force_rls",
     "mcp_jsonrpc_2_0"
   ],
-  "amos_platform_alignment": {
-    "managed_platform_tool_family": "rfp_research",
-    "managed_platform_live_tool_count": 11,
-    "automation_templates": [
-      {
-        "name": "rfp_opportunity_monitor",
-        "action": "poll_rfp_search",
-        "mode": "read_only_automated",
-        "purpose": "Deterministically polls SAM.gov, state, county, and municipal procurement portals across configured NAICS codes and scores solicitation fit (0-100)."
-      },
-      {
-        "name": "rfp_amendment_monitor",
-        "action": "recheck_rfp_notices",
-        "mode": "read_only_automated",
-        "purpose": "Re-checks tracked solicitations for Q&A addenda, scope mutations, wage schedule revisions, and response deadline shifts."
-      },
-      {
-        "name": "rfp_evidence_monitor",
-        "action": "collect_rfp_notice_evidence",
-        "mode": "read_only_automated",
-        "purpose": "Downloads and SHA-256 hashes SOW, PWS, CLIN pricing sheets, and compliance exhibits while extracting mandatory capture requirements."
-      },
-      {
-        "name": "rfp_research_dispatch",
-        "action": "dispatch_rfp_research",
-        "mode": "human_approval_required",
-        "purpose": "Compiles a structured Go/No-Go capture brief with win themes, compliance risks, and effort estimates, always parking it in pending_approval for human principal authorization."
-      }
-    ]
-  },
-  "mcp_endpoint": "/api/mcp",
-  "mcp_protocol": "jsonrpc-2.0",
-  "mcp_tools": [
-    {
-      "name": "list_rfp_opportunities",
-      "read_only": true,
-      "requires_human_approval": false,
-      "description": "List tracked RFP solicitations with NAICS codes, fit scores, amendment status, evidence readiness, and KPIs."
-    },
-    {
-      "name": "track_rfp_notice",
-      "read_only": false,
-      "requires_human_approval": false,
-      "description": "Register a new federal, state, municipal, county, or regional RFP solicitation for deterministic monitoring."
-    },
-    {
-      "name": "collect_notice_evidence",
-      "read_only": false,
-      "requires_human_approval": false,
-      "description": "Execute rfp_evidence_monitor to collect and hash SOW/PWS/addendum evidence packets for a tracked solicitation."
-    },
-    {
-      "name": "queue_go_nogo_brief",
-      "read_only": false,
-      "requires_human_approval": true,
-      "description": "Execute rfp_research_dispatch to compile a Go/No-Go bid brief and park it in pending_approval awaiting human principal sign-off."
-    }
-  ],
-  "auth_contract": {
-    "mode": "amos_managed_workspace_or_standalone_demo",
-    "mcp_auth": "Bearer token via AMOS Managed Platform gateway in production; open sandbox in standalone evaluation mode.",
-    "principal_approval_actor": "Authenticated capture principal or managing partner required to execute approve_brief / archive_brief."
-  },
   "governance_rails": {
-    "human_in_the_loop_required_for": [
-      "Approving Go/No-Go bid dispatch and allocating proposal hours",
-      "Archiving pursuits as No-Go",
-      "Acknowledging high-impact solicitation amendments"
-    ],
-    "prohibited_autonomous_actions": [
-      "Submitting proposals or pricing externally to SAM.gov or state portals",
-      "Committing binding bid bonds, teaming agreements, or capture spend without principal sign-off"
-    ],
-    "audit_receipt_format": "Immutable OperationReceipt with SHA-256 checksum, actor, template name, timestamp, and governance status."
+    "auth_policy": "Public visitors receive an isolated per-session sandbox (amos_sandbox_sid HttpOnly cookie, bounded 250-session LRU, 2h TTL). Signed-in requests carrying X-Amos-Identity or Authorization: Bearer JWTs are verified against AMOS JWKS or HS256 secret with active 'app.access' entitlement and isolated via PostgreSQL FORCE RLS. MCP write tools fail closed (HTTP 401/403) unless authenticated or explicitly invoked with X-Amos-Sandbox-Session / AMOS_DEMO_MODE=1.",
+    "approval_policy": "Zero autonomous external bid submissions or capture resource commitments. Every Go/No-Go brief enters amos_approval_queue (status: pending) supporting principal Edit-before-Approve preference learning.",
+    "audit_policy": "Every state-mutating operation persists a canonical AMOS OperationReceipt v2 (amos.receipt.v2) with deterministic SHA-256 receipt_hash."
   },
   "entrypoints": {
-    "ui": "/",
+    "dashboard": "/",
     "health": "/api/health",
-    "rest_api": "/api/rfps",
     "mcp": "/api/mcp",
+    "agent_card": "/.well-known/agent.json",
     "llms_txt": "/llms.txt",
+    "rfps_api": "/api/rfps",
+    "approvals_api": "/api/approvals",
+    "receipts_api": "/api/receipts",
     "agent_context": "/agent-context.md"
   },
   "ecosystem_links": {

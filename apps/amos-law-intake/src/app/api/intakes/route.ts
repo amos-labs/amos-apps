@@ -1,7 +1,7 @@
 import { AmosAuthError } from "@amos/app-sdk";
 import {
-  authenticateWriteRequest,
-  resolveReadRequest,
+  jsonWithSession,
+  resolveSessionRequest,
 } from "../../../lib/amos.ts";
 import {
   approveQueuedItem,
@@ -38,23 +38,25 @@ const VALID_URGENCIES: Urgency[] = ["standard", "high", "urgent"];
 
 export async function GET(request: Request) {
   try {
-    const readCtx = await resolveReadRequest(request);
+    const session = await resolveSessionRequest(request);
     const url = new URL(request.url);
     const stage = url.searchParams.get("stage");
     const q = url.searchParams.get("q");
     const practiceArea = url.searchParams.get("practiceArea");
 
-    const snapshot = await getDashboardSnapshot(readCtx.orgId, {
+    const snapshot = await getDashboardSnapshot(session.orgId, {
       stage,
       q,
       practiceArea,
     });
-    return Response.json({
-      ok: true,
-      ...(readCtx.demo ? { demo: true } : {}),
-      ...(readCtx.readOnlyPreview ? { readOnlyPreview: true } : {}),
-      ...snapshot,
-    });
+    return jsonWithSession(
+      {
+        ok: true,
+        ...(session.demo ? { demo: true } : {}),
+        ...snapshot,
+      },
+      session
+    );
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     return Response.json(
@@ -65,12 +67,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  let identity;
-  let demo = false;
+  let session;
   try {
-    const auth = await authenticateWriteRequest(request);
-    identity = auth.identity;
-    demo = auth.demo;
+    session = await resolveSessionRequest(request);
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     throw err;
@@ -80,8 +79,9 @@ export async function POST(request: Request) {
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
-    return Response.json(
+    return jsonWithSession(
       { ok: false, error: "Invalid JSON request body" },
+      session,
       { status: 400 }
     );
   }
@@ -93,11 +93,12 @@ export async function POST(request: Request) {
     typeof body.practiceArea === "string" ? body.practiceArea.trim() : "";
 
   if (!clientName || !clientEmail || !summary) {
-    return Response.json(
+    return jsonWithSession(
       {
         ok: false,
         error: "clientName, clientEmail, and summary are required fields.",
       },
+      session,
       { status: 400 }
     );
   }
@@ -118,10 +119,19 @@ export async function POST(request: Request) {
       ? body.estimatedRetainerCents
       : undefined;
 
+  const source =
+    body.source === "public_portal" ||
+    body.source === "referral" ||
+    body.source === "phone_intake" ||
+    body.source === "mcp_agent" ||
+    body.source === "client_portal"
+      ? body.source
+      : "public_portal";
+
   const { intake, receipt, operationReceipt } = await createIntake({
-    orgId: identity.orgId,
-    tenantId: identity.tenantId,
-    actor: identity.email ?? identity.userId,
+    orgId: session.orgId,
+    tenantId: session.tenantId,
+    actor: session.actor,
     clientName,
     clientEmail,
     clientPhone: typeof body.clientPhone === "string" ? body.clientPhone : undefined,
@@ -132,34 +142,27 @@ export async function POST(request: Request) {
     opposingParty: typeof body.opposingParty === "string" ? body.opposingParty : undefined,
     urgency,
     estimatedRetainerCents,
-    source:
-      body.source === "referral" ||
-      body.source === "phone_intake" ||
-      body.source === "mcp_agent"
-        ? body.source
-        : "client_portal",
+    source,
   });
 
-  return Response.json(
+  return jsonWithSession(
     {
       ok: true,
-      ...(demo ? { demo: true } : {}),
+      ...(session.demo ? { demo: true } : {}),
       intake,
       receipt,
       operationReceipt,
-      snapshot: await getDashboardSnapshot(identity.orgId),
+      snapshot: await getDashboardSnapshot(session.orgId),
     },
+    session,
     { status: 201 }
   );
 }
 
 export async function PATCH(request: Request) {
-  let identity;
-  let demo = false;
+  let session;
   try {
-    const auth = await authenticateWriteRequest(request);
-    identity = auth.identity;
-    demo = auth.demo;
+    session = await resolveSessionRequest(request);
   } catch (err) {
     if (err instanceof AmosAuthError) return err.toResponse();
     throw err;
@@ -169,24 +172,26 @@ export async function PATCH(request: Request) {
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
-    return Response.json(
+    return jsonWithSession(
       { ok: false, error: "Invalid JSON request body" },
+      session,
       { status: 400 }
     );
   }
 
   const action = typeof body.action === "string" ? body.action : "";
-  const orgId = identity.orgId;
-  const tenantId = identity.tenantId;
-  const actorDefault = identity.email ?? identity.userId;
+  const orgId = session.orgId;
+  const tenantId = session.tenantId;
+  const actorDefault = session.actor;
 
   try {
     switch (action) {
       case "run_conflict_check": {
         const intakeId = typeof body.intakeId === "string" ? body.intakeId : "";
         if (!intakeId) {
-          return Response.json(
+          return jsonWithSession(
             { ok: false, error: "intakeId is required" },
+            session,
             { status: 400 }
           );
         }
@@ -200,19 +205,23 @@ export async function PATCH(request: Request) {
               ? body.opposingPartyOverride
               : undefined,
         });
-        return Response.json({
-          ok: true,
-          ...(demo ? { demo: true } : {}),
-          ...result,
-          snapshot: await getDashboardSnapshot(orgId),
-        });
+        return jsonWithSession(
+          {
+            ok: true,
+            ...(session.demo ? { demo: true } : {}),
+            ...result,
+            snapshot: await getDashboardSnapshot(orgId),
+          },
+          session
+        );
       }
 
       case "clear_conflict_waiver": {
         const intakeId = typeof body.intakeId === "string" ? body.intakeId : "";
         if (!intakeId) {
-          return Response.json(
+          return jsonWithSession(
             { ok: false, error: "intakeId is required" },
+            session,
             { status: 400 }
           );
         }
@@ -227,20 +236,24 @@ export async function PATCH(request: Request) {
               ? body.waiverNotes
               : "Informed written conflict waiver logged by partner.",
         });
-        return Response.json({
-          ok: true,
-          ...(demo ? { demo: true } : {}),
-          ...result,
-          snapshot: await getDashboardSnapshot(orgId),
-        });
+        return jsonWithSession(
+          {
+            ok: true,
+            ...(session.demo ? { demo: true } : {}),
+            ...result,
+            snapshot: await getDashboardSnapshot(orgId),
+          },
+          session
+        );
       }
 
       case "transition_stage": {
         const intakeId = typeof body.intakeId === "string" ? body.intakeId : "";
         const stage = typeof body.stage === "string" ? body.stage : "";
         if (!intakeId || !VALID_STAGES.includes(stage as IntakeStage)) {
-          return Response.json(
+          return jsonWithSession(
             { ok: false, error: "Valid intakeId and stage are required" },
+            session,
             { status: 400 }
           );
         }
@@ -251,12 +264,15 @@ export async function PATCH(request: Request) {
           stage: stage as IntakeStage,
           actor: typeof body.actor === "string" ? body.actor : actorDefault,
         });
-        return Response.json({
-          ok: true,
-          ...(demo ? { demo: true } : {}),
-          ...result,
-          snapshot: await getDashboardSnapshot(orgId),
-        });
+        return jsonWithSession(
+          {
+            ok: true,
+            ...(session.demo ? { demo: true } : {}),
+            ...result,
+            snapshot: await getDashboardSnapshot(orgId),
+          },
+          session
+        );
       }
 
       case "queue_engagement_letter": {
@@ -266,8 +282,9 @@ export async function PATCH(request: Request) {
             ? body.actionType
             : "engagement_letter";
         if (!intakeId && actionType !== "weekly_digest") {
-          return Response.json(
+          return jsonWithSession(
             { ok: false, error: "intakeId is required" },
+            session,
             { status: 400 }
           );
         }
@@ -283,23 +300,34 @@ export async function PATCH(request: Request) {
           customNotes:
             typeof body.customNotes === "string" ? body.customNotes : undefined,
           draftedBy: typeof body.draftedBy === "string" ? body.draftedBy : actorDefault,
+          authHeaders: session.authHeaders,
         });
-        return Response.json({
-          ok: true,
-          ...(demo ? { demo: true } : {}),
-          ...result,
-          snapshot: await getDashboardSnapshot(orgId),
-        });
+        return jsonWithSession(
+          {
+            ok: true,
+            ...(session.demo ? { demo: true } : {}),
+            ...result,
+            snapshot: await getDashboardSnapshot(orgId),
+          },
+          session
+        );
       }
 
       case "approve_item": {
         const approvalId = typeof body.approvalId === "string" ? body.approvalId : "";
         if (!approvalId) {
-          return Response.json(
+          return jsonWithSession(
             { ok: false, error: "approvalId is required" },
+            session,
             { status: 400 }
           );
         }
+        const editedPayload =
+          body.editedPayload &&
+          typeof body.editedPayload === "object" &&
+          !Array.isArray(body.editedPayload)
+            ? (body.editedPayload as Record<string, unknown>)
+            : undefined;
         const result = await approveQueuedItem({
           orgId,
           approvalId,
@@ -307,20 +335,30 @@ export async function PATCH(request: Request) {
             typeof body.partnerName === "string" ? body.partnerName : actorDefault,
           rationale:
             typeof body.rationale === "string" ? body.rationale : undefined,
+          editedPayload,
+          editedSubject:
+            typeof body.editedSubject === "string" ? body.editedSubject : undefined,
+          editedDraftBody:
+            typeof body.editedDraftBody === "string" ? body.editedDraftBody : undefined,
+          authHeaders: session.authHeaders,
         });
-        return Response.json({
-          ok: true,
-          ...(demo ? { demo: true } : {}),
-          ...result,
-          snapshot: await getDashboardSnapshot(orgId),
-        });
+        return jsonWithSession(
+          {
+            ok: true,
+            ...(session.demo ? { demo: true } : {}),
+            ...result,
+            snapshot: await getDashboardSnapshot(orgId),
+          },
+          session
+        );
       }
 
       case "reject_item": {
         const approvalId = typeof body.approvalId === "string" ? body.approvalId : "";
         if (!approvalId) {
-          return Response.json(
+          return jsonWithSession(
             { ok: false, error: "approvalId is required" },
+            session,
             { status: 400 }
           );
         }
@@ -330,26 +368,31 @@ export async function PATCH(request: Request) {
           partnerName:
             typeof body.partnerName === "string" ? body.partnerName : actorDefault,
           reason: typeof body.reason === "string" ? body.reason : undefined,
+          authHeaders: session.authHeaders,
         });
-        return Response.json({
-          ok: true,
-          ...(demo ? { demo: true } : {}),
-          ...result,
-          snapshot: await getDashboardSnapshot(orgId),
-        });
+        return jsonWithSession(
+          {
+            ok: true,
+            ...(session.demo ? { demo: true } : {}),
+            ...result,
+            snapshot: await getDashboardSnapshot(orgId),
+          },
+          session
+        );
       }
 
       default:
-        return Response.json(
+        return jsonWithSession(
           {
             ok: false,
             error: `Unsupported PATCH action: "${action}". Expected one of run_conflict_check, clear_conflict_waiver, transition_stage, queue_engagement_letter, approve_item, reject_item.`,
           },
+          session,
           { status: 400 }
         );
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Operation failed";
-    return Response.json({ ok: false, error: message }, { status: 404 });
+    return jsonWithSession({ ok: false, error: message }, session, { status: 404 });
   }
 }

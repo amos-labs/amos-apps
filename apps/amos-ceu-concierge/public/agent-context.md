@@ -58,7 +58,7 @@
 
 ## 5. Billing & Stripe Connect Flow
 - **Plans:** `$29/mo` Individual · `$149/mo` Firm/Clinic (up to 25 licenses).
-- **Checkout Link:** Configured via `NEXT_PUBLIC_STRIPE_CHECKOUT_URL` (falls back to `https://marketplace.amoslabs.com/apps/amos-ceu-concierge`).
+- **Checkout Link:** Configured via `NEXT_PUBLIC_STRIPE_CHECKOUT_URL` (falls back to `https://buy.stripe.com/28EcN55Y83lx4tZ8Mp5os03`).
 - **Revenue Routing:** AMOS Managed Platform + Stripe Connect routes subscription revenue directly to the micro-business operator account while recording platform fee splits automatically.
 
 ---

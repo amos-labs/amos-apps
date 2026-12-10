@@ -5,7 +5,7 @@
 - **Name:** RFP Opportunity Radar & Bid-Prep Desk
 - **Product Shape:** `standalone-app`
 - **Ecosystem:** `amos`
-- **Pricing:** `$199/mo growth · $399/mo GovCon & enterprise` (Stripe Connect checkout wired to `NEXT_PUBLIC_STRIPE_CHECKOUT_URL` with fallback `https://marketplace.amoslabs.com/apps/amos-rfp-radar`)
+- **Pricing:** `$199/mo growth · $399/mo GovCon & enterprise` (Stripe Connect checkout wired to `NEXT_PUBLIC_STRIPE_CHECKOUT_URL` with fallback `https://buy.stripe.com/4gM14ngCMbS32lRbYB5os05`)
 - **Platform Architecture:** Visual bid board and principal approval console layered on top of AMOS Managed Platform's 11 live `rfp_research` MCP tools and 4 deterministic automation templates:
   1. `rfp_opportunity_monitor` → action `poll_rfp_search`
   2. `rfp_amendment_monitor` → action `recheck_rfp_notices`
@@ -106,7 +106,7 @@ Example JSON-RPC call:
 ## 5. Stripe Connect Billing Flow
 - Growth tier: `$199/mo`
 - GovCon & Enterprise tier: `$399/mo`
-- UI CTA routes to `process.env.NEXT_PUBLIC_STRIPE_CHECKOUT_URL || "https://marketplace.amoslabs.com/apps/amos-rfp-radar"`.
+- UI CTA routes to `process.env.NEXT_PUBLIC_STRIPE_CHECKOUT_URL || "https://buy.stripe.com/4gM14ngCMbS32lRbYB5os05"`.
 - On AMOS Marketplace, tenant subscriptions provision dedicated NAICS feed credentials, SAM.gov API keys, and AMOS Managed Platform MCP bearer tokens via Stripe Connect webhooks.
 
 ---

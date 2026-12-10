@@ -287,6 +287,21 @@ export default function ApprovalQueuePanel({
                                 <Save className="h-3.5 w-3.5" />
                                 Save Draft
                               </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={async () => {
+                                  await onApprove(nudge.id, {
+                                    subject: draftSubject,
+                                    body: draftBody,
+                                  });
+                                  setEditingId(null);
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                Approve Edited &amp; Dispatch
+                              </button>
                             </>
                           ) : (
                             <>

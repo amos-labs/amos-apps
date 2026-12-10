@@ -1,3 +1,11 @@
+import type {
+  ApprovalRequestRecord,
+  AmosSessionMode,
+  OperationReceiptV2,
+} from "@amos/app-sdk";
+
+export type { ApprovalRequestRecord, AmosSessionMode, OperationReceiptV2 };
+
 export type LeadStage = "new" | "contacted" | "proposal" | "won";
 
 export type LeadSource = "Organic" | "X/LinkedIn" | "Referral" | "Direct";
@@ -22,9 +30,15 @@ export interface Lead {
 
 export interface Campaign {
   id: string;
+  approvalId: string;
   name: string;
   subject: string;
   bodyPreview: string;
+  initialSubject?: string;
+  initialBodyPreview?: string;
+  wasEdited?: boolean;
+  draftSource?: "amos-qwen4" | "deterministic-fallback";
+  citedProcedures?: string[];
   segment: CampaignSegment;
   recipientCount: number;
   senderDomain: string;
@@ -33,27 +47,9 @@ export interface Campaign {
   createdAt: string;
   approvedBy?: string;
   approvedAt?: string;
+  rationale?: string;
   receiptId?: string;
-}
-
-export type ReceiptAction =
-  | "campaign.drafted"
-  | "campaign.approved_sent"
-  | "campaign.rejected"
-  | "lead.created"
-  | "lead.stage_advanced"
-  | "lead.updated"
-  | "mcp.tool_called";
-
-export interface GovernanceReceipt {
-  id: string;
-  timestamp: string;
-  action: ReceiptAction;
-  actor: string;
-  targetId: string;
-  summary: string;
-  policy: string;
-  status: "logged" | "approved" | "blocked";
+  receiptHash?: string;
 }
 
 export interface AttributionRow {

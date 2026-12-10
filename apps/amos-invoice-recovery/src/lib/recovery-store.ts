@@ -1,7 +1,9 @@
 import {
   createApprovalRequest,
   createOperationReceiptV2,
+  generateWithAmosQwen,
   getApprovalRequest,
+  isSandboxOrgId,
   listApprovalRequests,
   listReceipts,
   persistAndEmitReceipt,
@@ -10,7 +12,9 @@ import {
   type ApprovalFeedbackSignal,
   type ApprovalPlatformOptions,
   type ApprovalRequestRecord,
+  type ForwardedAuthHeaders,
   type OperationReceiptV2,
+  type ResolveApprovalOptions,
 } from "@amos/app-sdk";
 import { APP_SLUG, DEMO_ORG_ID, ensureAppSchema, getDb } from "./amos.ts";
 
@@ -90,6 +94,9 @@ export interface RecoveryNudge {
   rejectionReason?: string;
   receiptHash?: string;
   platformInboxId?: string | null;
+  initialSubject?: string;
+  initialBody?: string;
+  wasEdited?: boolean;
 }
 
 export interface AuditReceipt {
@@ -482,6 +489,17 @@ function toRecoveryNudge(record: ApprovalRequestRecord): RecoveryNudge {
       ? `rcpt_${record.payload_digest.replace(/^sha256:/, "").slice(0, 16)}`
       : undefined,
     platformInboxId: record.platform_inbox_id,
+    initialSubject:
+      typeof (record.initial_payload as Partial<NudgeApprovalPayload> | undefined)?.subject ===
+      "string"
+        ? (record.initial_payload as Partial<NudgeApprovalPayload>).subject
+        : payload.subject ?? record.title,
+    initialBody:
+      typeof (record.initial_payload as Partial<NudgeApprovalPayload> | undefined)?.body ===
+      "string"
+        ? (record.initial_payload as Partial<NudgeApprovalPayload>).body
+        : payload.body ?? record.summary,
+    wasEdited: Boolean(record.was_edited),
   };
 }
 
@@ -543,7 +561,7 @@ async function ensureOrgInitialized(orgId: string): Promise<void> {
   });
   if (alreadySeeded) return;
 
-  if (orgId !== DEMO_ORG_ID) {
+  if (orgId !== DEMO_ORG_ID && !isSandboxOrgId(orgId)) {
     await db.withOrg(orgId, async (ctx) => {
       const existing = await ctx.getRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY);
       if (!existing) {
@@ -671,9 +689,10 @@ async function ensureOrgInitialized(orgId: string): Promise<void> {
     }
   }
 
+  const rcptPrefix = orgId === DEMO_ORG_ID ? "rcpt_seed" : `rcpt_${orgId}_seed`;
   const seedReceipts = [
     createOperationReceiptV2({
-      receiptId: "rcpt_seed_403",
+      receiptId: `${rcptPrefix}_403`,
       orgId,
       actor: "stripe-qbo-sync",
       operation: "invoice.recovered",
@@ -696,7 +715,7 @@ async function ensureOrgInitialized(orgId: string): Promise<void> {
       createdAt: "2026-12-06T11:10:00Z",
     }),
     createOperationReceiptV2({
-      receiptId: "rcpt_seed_402",
+      receiptId: `${rcptPrefix}_402`,
       orgId,
       actor: "stripe-qbo-sync",
       operation: "invoice.recovered",
@@ -1012,6 +1031,7 @@ export interface DraftNudgeInput {
   tone?: NudgeTone;
   customNote?: string;
   actor?: string;
+  authHeaders?: ForwardedAuthHeaders;
   approvalOptions?: ApprovalPlatformOptions;
 }
 
@@ -1038,7 +1058,29 @@ export async function draftRecoveryNudge(input: DraftNudgeInput): Promise<{
 
   const channel: NudgeChannel = input.channel ?? defaultChannelForRecord(record);
   const tone: NudgeTone = input.tone ?? defaultToneForBucket(record.bucket);
-  const { subject, body } = buildNudgeCopy(record, tone, channel, input.customNote);
+  const deterministicCopy = buildNudgeCopy(record, tone, channel, input.customNote);
+  const qwenDraft = await generateWithAmosQwen({
+    appSlug: APP_SLUG,
+    taskFamily: `${APP_SLUG}.nudge_${tone}`,
+    systemPrompt:
+      "You are an accounts-receivable assistant for a field-service contractor shop. Draft a clear, professional payment reminder or stale estimate follow-up matching the requested channel (sms or email) and aging tone. Always preserve the exact dollar amount, invoice/estimate ID, and hosted payment link.",
+    userPrompt: [
+      `Record ID: ${record.id} (${record.recordType})`,
+      `Customer: ${record.customerName} (${record.contactName})`,
+      `Trade & Job: ${record.trade} — ${record.jobTitle}`,
+      `Amount: ${formatMoneyForMessage(record.amountCents)}`,
+      `Days Aging: ${record.daysAging} (${record.bucket})`,
+      `Channel: ${channel.toUpperCase()} | Tone: ${tone}`,
+      `Payment Link: ${record.paymentLink}`,
+      input.customNote ? `Owner Note: ${input.customNote}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    authHeaders: input.authHeaders,
+    fallback: () => deterministicCopy.body,
+  });
+  const subject = deterministicCopy.subject;
+  const body = qwenDraft.output;
   const seq = await allocateSeq(orgId, "nudgeSeq");
   const nudgeId = `NDG-${seq}`;
   const draftedBy = input.actor?.trim() || "amos-ar-agent";
@@ -1078,6 +1120,7 @@ export async function draftRecoveryNudge(input: DraftNudgeInput): Promise<{
       scopeClassification: "data_modifying",
       requestedBy: draftedBy,
       targetRef: record.id,
+      citedProcedures: qwenDraft.citedProcedures,
       guardrails: ["owner_approval_gate", "no_auto_external_dispatch"],
       payload: payload as unknown as Record<string, unknown>,
     },
@@ -1246,22 +1289,25 @@ export async function approveAndDispatchNudge(input: {
   nudgeId: string;
   approver?: string;
   rationale?: string;
+  editedPayload?: Record<string, unknown>;
   editedSubject?: string;
   editedBody?: string;
-  approvalOptions?: ApprovalPlatformOptions;
+  authHeaders?: ForwardedAuthHeaders;
+  approvalOptions?: ResolveApprovalOptions;
 }): Promise<{
   nudge: RecoveryNudge;
   approvalRecord: ApprovalRequestRecord;
   receipt: AuditReceipt;
   operationReceipt: OperationReceiptV2;
   feedbackSignal: ApprovalFeedbackSignal;
+  wasEdited: boolean;
   forwarded: boolean;
 }> {
   const orgId = input.orgId ?? DEMO_ORG_ID;
   await ensureOrgInitialized(orgId);
   const db = getDb();
 
-  let existing = await getApprovalRequest(db, orgId, input.nudgeId);
+  const existing = await getApprovalRequest(db, orgId, input.nudgeId);
   if (!existing) {
     throw new Error(`Nudge "${input.nudgeId}" not found.`);
   }
@@ -1270,22 +1316,16 @@ export async function approveAndDispatchNudge(input: {
   }
 
   const currentPayload = existing.payload as unknown as NudgeApprovalPayload;
-  if (
-    (typeof input.editedSubject === "string" && input.editedSubject.trim()) ||
-    (typeof input.editedBody === "string" && input.editedBody.trim())
-  ) {
-    existing = await updatePendingApprovalPayload(orgId, existing, {
-      ...currentPayload,
-      subject:
-        typeof input.editedSubject === "string" && input.editedSubject.trim()
-          ? input.editedSubject.trim()
-          : currentPayload.subject,
-      body:
-        typeof input.editedBody === "string" && input.editedBody.trim()
-          ? input.editedBody.trim()
-          : currentPayload.body,
-    });
-  }
+  const candidatePayload: Record<string, unknown> = {
+    ...currentPayload,
+    ...(input.editedPayload ?? {}),
+    ...(typeof input.editedSubject === "string" && input.editedSubject.trim()
+      ? { subject: input.editedSubject.trim() }
+      : {}),
+    ...(typeof input.editedBody === "string" && input.editedBody.trim()
+      ? { body: input.editedBody.trim() }
+      : {}),
+  };
 
   const approver = input.approver?.trim() || "Shop Owner";
   const rationale =
@@ -1297,7 +1337,12 @@ export async function approveAndDispatchNudge(input: {
     "approved",
     approver,
     rationale,
-    { orgId, ...(input.approvalOptions ?? {}) }
+    {
+      orgId,
+      editedPayload: candidatePayload,
+      authHeaders: input.authHeaders,
+      ...(input.approvalOptions ?? {}),
+    }
   );
 
   const nudge = toRecoveryNudge(resolved.approval);
@@ -1333,6 +1378,7 @@ export async function approveAndDispatchNudge(input: {
     receipt: auditReceipt,
     operationReceipt: resolved.receipt,
     feedbackSignal: resolved.feedbackSignal,
+    wasEdited: resolved.wasEdited,
     forwarded: resolved.forwarded,
   };
 }
@@ -1342,7 +1388,8 @@ export async function rejectRecoveryNudge(input: {
   nudgeId: string;
   reason?: string;
   approver?: string;
-  approvalOptions?: ApprovalPlatformOptions;
+  authHeaders?: ForwardedAuthHeaders;
+  approvalOptions?: ResolveApprovalOptions;
 }): Promise<{
   nudge: RecoveryNudge;
   approvalRecord: ApprovalRequestRecord;
@@ -1364,7 +1411,7 @@ export async function rejectRecoveryNudge(input: {
     "denied",
     approver,
     reason,
-    { orgId, ...(input.approvalOptions ?? {}) }
+    { orgId, authHeaders: input.authHeaders, ...(input.approvalOptions ?? {}) }
   );
 
   const nudge = toRecoveryNudge(resolved.approval);

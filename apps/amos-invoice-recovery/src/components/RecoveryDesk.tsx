@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import {
   AlertTriangle,
   FileClock,
@@ -91,6 +91,7 @@ export default function RecoveryDesk({
   const [searchQuery, setSearchQuery] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [sessionMode, setSessionMode] = useState<"sandbox" | "authenticated">("sandbox");
   const [toast, setToast] = useState<{
     tone: "success" | "info" | "error";
     message: string;
@@ -114,10 +115,32 @@ export default function RecoveryDesk({
   async function refreshSnapshot() {
     const res = await fetch("/api/invoices", { cache: "no-store" });
     if (res.ok) {
-      const data = (await res.json()) as StoreSnapshot;
+      const data = (await res.json()) as StoreSnapshot & {
+        mode?: "sandbox" | "authenticated";
+      };
+      if (data.mode === "authenticated" || data.mode === "sandbox") {
+        setSessionMode(data.mode);
+      }
       setSnapshot(data);
     }
   }
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/invoices", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (data.mode === "authenticated" || data.mode === "sandbox") {
+          setSessionMode(data.mode);
+        }
+        setSnapshot(data);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleAddInvoice(payload: {
     customerName: string;
@@ -169,23 +192,34 @@ export default function RecoveryDesk({
     }
   }
 
-  async function handleApproveNudge(nudgeId: string) {
+  async function handleApproveNudge(
+    nudgeId: string,
+    edited?: { subject?: string; body?: string }
+  ) {
     setBusyId(nudgeId);
     try {
       const res = await fetch("/api/invoices", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "approve_nudge", nudgeId }),
+        body: JSON.stringify({
+          action: "approve_nudge",
+          nudgeId,
+          ...(edited?.subject ? { editedSubject: edited.subject } : {}),
+          ...(edited?.body ? { editedBody: edited.body } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
         showToast("error", getErrorMessage(data, "Failed to approve nudge."));
         return;
       }
+      if (data.mode === "authenticated" || data.mode === "sandbox") {
+        setSessionMode(data.mode);
+      }
       setSnapshot(data.snapshot);
       showToast(
         "success",
-        `Approved & dispatched ${data.nudge.channel.toUpperCase()} reminder to ${data.nudge.customerName} (${data.receipt.hash}).`
+        `Approved${data.wasEdited ? " (with owner edits)" : ""} & dispatched ${data.nudge.channel.toUpperCase()} reminder to ${data.nudge.customerName} (${data.receipt.hash}).`
       );
     } finally {
       setBusyId(null);
@@ -318,9 +352,32 @@ export default function RecoveryDesk({
       {/* Hero / Operator Status Strip */}
       <div className="rounded-2xl border border-slate-800 bg-gradient-to-r from-[#0d1428] via-[#101833] to-[#0d1323] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            QuickBooks + Stripe Links + SMS/SES Ready · MCP Endpoint Live
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              QuickBooks + Stripe Links + SMS/SES Ready · MCP Endpoint Live
+            </div>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                sessionMode === "authenticated"
+                  ? "border-emerald-400/35 bg-emerald-500/10 text-emerald-200"
+                  : "border-amber-400/35 bg-amber-500/10 text-amber-200"
+              }`}
+              title={
+                sessionMode === "authenticated"
+                  ? "Scoped to your verified AMOS contractor shop (PostgreSQL FORCE RLS)"
+                  : "Isolated per-visitor sandbox session (changes do not affect other visitors)"
+              }
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  sessionMode === "authenticated" ? "bg-emerald-400" : "bg-amber-400"
+                }`}
+              />
+              {sessionMode === "authenticated"
+                ? "Shop RLS · Authenticated"
+                : "Live Sandbox · Isolated Session"}
+            </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
             Turn Unclosed Bids &amp; Aging Contractor Invoices Into Collected Cash

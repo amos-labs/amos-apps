@@ -19,6 +19,10 @@ import { AppHeader } from "./AppHeader.tsx";
 
 interface PublicIntakePortalProps {
   stripeCheckoutUrl: string;
+  retainerPreview?: {
+    matter: string;
+    retainerUsd: string;
+  } | null;
 }
 
 const PRACTICE_AREAS: PracticeArea[] = [
@@ -30,7 +34,10 @@ const PRACTICE_AREAS: PracticeArea[] = [
   "Intellectual Property",
 ];
 
-export function PublicIntakePortal({ stripeCheckoutUrl }: PublicIntakePortalProps) {
+export function PublicIntakePortal({
+  stripeCheckoutUrl,
+  retainerPreview = null,
+}: PublicIntakePortalProps) {
   const [clientName, setClientName] = useState("");
   const [clientEmail, setClientEmail] = useState("");
   const [companyName, setCompanyName] = useState("");
@@ -63,7 +70,7 @@ export function PublicIntakePortal({ stripeCheckoutUrl }: PublicIntakePortalProp
           opposingParty: opposingParty || "None / Non-Adversarial",
           urgency,
           summary,
-          source: "client_portal",
+          source: "public_portal",
         }),
       });
       const data = await res.json();
@@ -103,6 +110,27 @@ export function PublicIntakePortal({ stripeCheckoutUrl }: PublicIntakePortalProp
             Confidential Prospective Client Portal
           </span>
         </div>
+
+        {retainerPreview && (
+          <div className="mb-6 rounded-2xl border border-indigo-500/40 bg-indigo-950/40 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-indigo-300">
+                  CLIENT IOLTA TRUST RETAINER PORTAL · {retainerPreview.matter}
+                </p>
+                <h2 className="mt-1 text-base font-bold text-white">
+                  Trust Retainer Deposit: ${Number(retainerPreview.retainerUsd || 0).toLocaleString("en-US")}
+                </h2>
+                <p className="mt-1 text-xs text-slate-300">
+                  Sandbox preview of Vanguard &amp; Sterling LLP&apos;s dedicated client trust retainer checkout (isolated from the firm&apos;s AMOS SaaS subscription). Configure <code className="text-indigo-200">NEXT_PUBLIC_FIRM_RETAINER_CHECKOUT_URL</code> to connect your firm&apos;s live Stripe Connect IOLTA link.
+                </p>
+              </div>
+              <span className="rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200">
+                Client Retainer Link Verified
+              </span>
+            </div>
+          </div>
+        )}
 
         {!confirmation ? (
           <div className="overflow-hidden rounded-3xl border border-slate-800 bg-slate-900/75 shadow-2xl">

@@ -42,7 +42,7 @@
       "X-Amos-Identity",
       "Authorization"
     ],
-    "jwks_url": "https://app.amoslabs.com/.well-known/jwks.json",
+    "jwks_url": "https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json",
     "required_entitlement": "app.access",
     "fail_closed": true,
     "demo_mode_opt_in": "AMOS_DEMO_MODE=1"
@@ -51,7 +51,7 @@
     "currency": "USD",
     "billing_provider": "stripe_connect",
     "summary": "$99/mo Starter · $199/mo Pro Shop (Stripe Connect via AMOS Marketplace)",
-    "checkout_url": "https://marketplace.amoslabs.com/apps/amos-invoice-recovery",
+    "checkout_url": "https://buy.stripe.com/4gM7sL86g8FR9Oj1jX5os01",
     "plans": [
       {
         "id": "starter",
@@ -91,7 +91,7 @@
     "mcp_jsonrpc_2_0"
   ],
   "governance_rails": {
-    "auth_policy": "All write REST endpoints and MCP write tools require a verified AMOS JWT (JWKS or HS256 via X-Amos-Identity or Authorization: Bearer) with active 'app.access' entitlement. Unauthenticated writes fail closed with HTTP 401/403 unless explicit preview opt-in AMOS_DEMO_MODE=1 is configured.",
+    "auth_policy": "Authenticated requests (X-Amos-Identity or Authorization: Bearer JWT with active 'app.access' entitlement) scope all reads and writes strictly to that contractor shop's org_id via PostgreSQL FORCE RLS. Unauthenticated browser visitors receive an isolated per-session HttpOnly sandbox cookie (amos_sandbox_sid, bounded 250-session LRU, 2h TTL). MCP write tools (/api/mcp) strictly require valid JWT/Bearer auth unless explicit X-Amos-Sandbox header or AMOS_DEMO_MODE=1 is passed.",
     "approval_policy": "Zero autonomous customer SMS/email dispatch. Every 15d/30d reminder, stale estimate follow-up, and 60d+ payment escalation enters amos_approval_queue (status: pending) and syncs to AMOS Portfolio Inbox until explicitly approved by the shop owner.",
     "audit_policy": "Every state-mutating action persists a canonical AMOS OperationReceipt v2 (amos.receipt.v2) with deterministic SHA-256 receipt_hash inside PostgreSQL FORCE RLS storage."
   },
