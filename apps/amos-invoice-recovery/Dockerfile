@@ -1,7 +1,7 @@
 FROM public.ecr.aws/docker/library/node:20-alpine AS sdk-builder
 WORKDIR /repo/packages/amos-app-sdk
 COPY packages/amos-app-sdk/package.json packages/amos-app-sdk/package-lock.json* ./
-RUN npm ci || npm install --no-audit --no-fund
+RUN npm ci --ignore-scripts --no-audit --no-fund || npm install --ignore-scripts --no-audit --no-fund
 COPY packages/amos-app-sdk/ .
 RUN npm run build
 
@@ -11,7 +11,7 @@ WORKDIR /repo
 COPY --from=sdk-builder /repo/packages/amos-app-sdk ./packages/amos-app-sdk
 WORKDIR /repo/apps/amos-invoice-recovery
 COPY apps/amos-invoice-recovery/package.json apps/amos-invoice-recovery/package-lock.json* ./
-RUN npm ci || npm install --no-audit --no-fund
+RUN npm ci --ignore-scripts --no-audit --no-fund || npm install --ignore-scripts --no-audit --no-fund
 
 FROM public.ecr.aws/docker/library/node:20-alpine AS builder
 WORKDIR /repo
