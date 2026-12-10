@@ -2,15 +2,56 @@
   "schema_version": "1.0.0",
   "name": "Law Firm Intake & Matter Desk",
   "slug": "amos-law-intake",
-  "description": "Standalone AMOS micro-business for solo and small law firms (2–20 attorneys) providing governed client intake triage, automated conflict-of-interest screening with timestamped receipts, partner-approved engagement letters with Stripe Connect retainer links, weekly open-matter digests, and AMOS Marketplace workflow packaging.",
   "version": "1.0.0",
+  "description": "Standalone AMOS micro-business for solo and small law firms (2–20 attorneys) providing governed client intake triage, automated conflict-of-interest screening with canonical OperationReceipt v2 audit logs, partner-approved engagement letters & conflict waivers synced to AMOS Portfolio Inbox, Stripe Connect retainer links, and weekly open-matter digests.",
   "product_shape": "standalone-app",
   "ecosystem": "amos",
   "target_buyer": "Solo practitioners and small law firms (2–20 attorneys) needing Bar-compliant client intake triage, conflict-check prep, and governed engagement/retainer follow-up.",
+  "receipt_schema": "amos.receipt.v2",
+  "mcp_endpoint": "/api/mcp",
+  "mcp_protocol": "jsonrpc-2.0",
+  "mcp_tools": [
+    {
+      "name": "list_intakes",
+      "description": "List prospective client intakes on the firm triage board with live KPI metrics and optional stage/practiceArea/query filters.",
+      "access": "read",
+      "governance": "read_only"
+    },
+    {
+      "name": "create_intake",
+      "description": "Create a new prospective client intake record on the firm triage board and emit a canonical OperationReceipt v2.",
+      "access": "write",
+      "governance": "authenticated_receipted_write"
+    },
+    {
+      "name": "run_conflict_check",
+      "description": "Execute a conflict-of-interest check against existing clients, opposing parties, and former matters, issuing a canonical OperationReceipt v2 and queueing a conflict waiver approval when conflicts are flagged.",
+      "access": "write",
+      "governance": "conflict_verified"
+    },
+    {
+      "name": "queue_engagement_letter",
+      "description": "Draft an engagement letter or retainer follow-up with a Stripe Connect retainer link and place it into pending_approval for mandatory human partner approval via AMOS Portfolio Inbox. Never sends externally without partner sign-off.",
+      "access": "write",
+      "governance": "partner_approval_required"
+    }
+  ],
+  "auth": {
+    "type": "jwt_jwks_or_hs256",
+    "headers": [
+      "X-Amos-Identity",
+      "Authorization"
+    ],
+    "jwks_url": "https://app.amoslabs.com/.well-known/jwks.json",
+    "required_entitlement": "app.access",
+    "fail_closed": true,
+    "demo_mode_opt_in": "AMOS_DEMO_MODE=1"
+  },
   "pricing": {
     "currency": "USD",
     "billing_provider": "stripe_connect",
     "summary": "$149/mo solo · $299/mo small firm (2–20 attorneys)",
+    "checkout_url": "https://marketplace.amoslabs.com/apps/law-firm-matter-kit",
     "plans": [
       {
         "id": "solo",
@@ -19,9 +60,9 @@
         "seats": "1 attorney",
         "features": [
           "Branded public intake portal (/intake)",
-          "Automated conflict-check screening & Bar audit receipts",
-          "Partner-approved engagement letter & Stripe retainer links",
-          "Weekly open-matter digest & MCP server access"
+          "Automated conflict-check screening & canonical OperationReceipt v2 ledger",
+          "Partner-approved engagement letters, conflict waivers & Stripe retainer links",
+          "Weekly open-matter digest & authenticated MCP server access"
         ]
       },
       {
@@ -31,13 +72,12 @@
         "seats": "2–20 attorneys",
         "features": [
           "Everything in Solo Attorney",
-          "Multi-partner approval queues & conflict waiver sign-off",
-          "Practice-area attorney routing & firm-wide conflict registry",
+          "Multi-partner approval queues synced to AMOS Portfolio Inbox",
+          "PostgreSQL FORCE RLS multi-tenant firm isolation & conflict registry",
           "AMOS Marketplace workflow packaging & resale to peer firms"
         ]
       }
-    ],
-    "checkout_url": "https://marketplace.amoslabs.com/apps/law-firm-matter-kit"
+    ]
   },
   "capabilities": [
     "client_intake_triage",
@@ -46,65 +86,28 @@
     "partner_approval_queue",
     "engagement_letter_drafting",
     "stripe_connect_retainer_links",
-    "immutable_operation_receipts",
+    "amos_receipt_v2",
+    "postgres_force_rls",
+    "portfolio_inbox_sync",
     "weekly_open_matter_digest",
     "mcp_jsonrpc_2_0"
   ],
-  "mcp_endpoint": "/api/mcp",
-  "mcp_protocol": "jsonrpc-2.0",
-  "mcp_tools": [
-    {
-      "name": "list_intakes",
-      "description": "List prospective client intakes on the firm triage board with live KPI metrics and optional stage/practiceArea/query filters.",
-      "governance": "read_only"
-    },
-    {
-      "name": "create_intake",
-      "description": "Create a new prospective client intake record on the firm triage board and log an OperationReceipt.",
-      "governance": "auto_logged"
-    },
-    {
-      "name": "run_conflict_check",
-      "description": "Execute a conflict-of-interest check against existing clients, opposing parties, and former matters, issuing a timestamped Bar audit receipt.",
-      "governance": "conflict_verified"
-    },
-    {
-      "name": "queue_engagement_letter",
-      "description": "Draft an engagement letter or retainer follow-up with a Stripe Connect retainer link and place it into pending_approval for mandatory human partner approval. Never sends externally without partner sign-off.",
-      "governance": "partner_approval_required"
-    }
-  ],
-  "auth_contract": {
-    "mode": "amos_managed_workspace_or_standalone",
-    "public_routes": [
-      "GET /",
-      "GET /intake",
-      "POST /api/intakes",
-      "GET /api/health",
-      "GET /.well-known/agent.json",
-      "GET /llms.txt",
-      "GET /agent-context.md"
-    ],
-    "governed_routes": [
-      "GET /api/intakes",
-      "PATCH /api/intakes",
-      "POST /api/mcp"
-    ],
-    "notes": "In AMOS Managed Platform deployments, bearer/session headers are injected by the AMOS gateway. Standalone demos run with partner signer attribution recorded on every OperationReceipt."
-  },
   "governance_rails": {
-    "external_email_policy": "NEVER auto-send engagement letters, retainer follow-ups, or digests externally. All outbound client communications MUST enter pending_approval and require explicit human partner Approve & Send.",
-    "conflict_check_policy": "All adversarial matters MUST undergo conflict screening against active clients, former matters, and opposing parties before engagement dispatch. Flagged conflicts require documented partner Model Rule 1.9 waiver clearance.",
-    "audit_policy": "Every state-mutating action emits an immutable OperationReceipt (RCPT-YYYY-NNNN) capturing actor, actorType, governanceGate, target, and timestamp."
+    "auth_policy": "All write REST endpoints and MCP write tools require a verified AMOS JWT (JWKS or HS256 via X-Amos-Identity or Authorization: Bearer) with active 'app.access' entitlement. Unauthenticated writes fail closed with HTTP 401/403 unless explicit preview opt-in AMOS_DEMO_MODE=1 is configured.",
+    "external_email_policy": "NEVER auto-send engagement letters, retainer follow-ups, conflict waivers, or digests externally. All outbound client communications MUST enter pending_approval in amos_approval_queue and require explicit human partner Approve & Send.",
+    "conflict_check_policy": "All adversarial matters MUST undergo conflict screening against active clients, former matters, and opposing parties before engagement dispatch. Flagged conflicts queue a partner conflict_override approval and require documented Model Rule 1.9 waiver clearance.",
+    "audit_policy": "Every state-mutating action persists a canonical AMOS OperationReceipt v2 (amos.receipt.v2) with deterministic SHA-256 receipt_hash inside PostgreSQL FORCE RLS storage."
   },
   "entrypoints": {
     "dashboard": "/",
-    "public_intake_portal": "/intake",
     "health": "/api/health",
-    "intakes_api": "/api/intakes",
     "mcp": "/api/mcp",
     "agent_card": "/.well-known/agent.json",
     "llms_txt": "/llms.txt",
+    "public_intake_portal": "/intake",
+    "intakes_api": "/api/intakes",
+    "approvals_api": "/api/approvals",
+    "receipts_api": "/api/receipts",
     "agent_context": "/agent-context.md"
   },
   "ecosystem_links": {

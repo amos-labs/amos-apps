@@ -1,3 +1,8 @@
+import { AmosAuthError } from "@amos/app-sdk";
+import {
+  authenticateWriteRequest,
+  resolveReadRequest,
+} from "../../../lib/amos.ts";
 import {
   approveQueuedItem,
   clearConflictWithWaiver,
@@ -32,19 +37,45 @@ const VALID_STAGES: IntakeStage[] = [
 const VALID_URGENCIES: Urgency[] = ["standard", "high", "urgent"];
 
 export async function GET(request: Request) {
-  const url = new URL(request.url);
-  const stage = url.searchParams.get("stage");
-  const q = url.searchParams.get("q");
-  const practiceArea = url.searchParams.get("practiceArea");
+  try {
+    const readCtx = await resolveReadRequest(request);
+    const url = new URL(request.url);
+    const stage = url.searchParams.get("stage");
+    const q = url.searchParams.get("q");
+    const practiceArea = url.searchParams.get("practiceArea");
 
-  const snapshot = getDashboardSnapshot({ stage, q, practiceArea });
-  return Response.json({
-    ok: true,
-    ...snapshot,
-  });
+    const snapshot = await getDashboardSnapshot(readCtx.orgId, {
+      stage,
+      q,
+      practiceArea,
+    });
+    return Response.json({
+      ok: true,
+      ...(readCtx.demo ? { demo: true } : {}),
+      ...(readCtx.readOnlyPreview ? { readOnlyPreview: true } : {}),
+      ...snapshot,
+    });
+  } catch (err) {
+    if (err instanceof AmosAuthError) return err.toResponse();
+    return Response.json(
+      { ok: false, error: err instanceof Error ? err.message : "Failed to load intakes" },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(request: Request) {
+  let identity;
+  let demo = false;
+  try {
+    const auth = await authenticateWriteRequest(request);
+    identity = auth.identity;
+    demo = auth.demo;
+  } catch (err) {
+    if (err instanceof AmosAuthError) return err.toResponse();
+    throw err;
+  }
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -87,7 +118,10 @@ export async function POST(request: Request) {
       ? body.estimatedRetainerCents
       : undefined;
 
-  const { intake, receipt } = createIntake({
+  const { intake, receipt, operationReceipt } = await createIntake({
+    orgId: identity.orgId,
+    tenantId: identity.tenantId,
+    actor: identity.email ?? identity.userId,
     clientName,
     clientEmail,
     clientPhone: typeof body.clientPhone === "string" ? body.clientPhone : undefined,
@@ -109,15 +143,28 @@ export async function POST(request: Request) {
   return Response.json(
     {
       ok: true,
+      ...(demo ? { demo: true } : {}),
       intake,
       receipt,
-      snapshot: getDashboardSnapshot(),
+      operationReceipt,
+      snapshot: await getDashboardSnapshot(identity.orgId),
     },
     { status: 201 }
   );
 }
 
 export async function PATCH(request: Request) {
+  let identity;
+  let demo = false;
+  try {
+    const auth = await authenticateWriteRequest(request);
+    identity = auth.identity;
+    demo = auth.demo;
+  } catch (err) {
+    if (err instanceof AmosAuthError) return err.toResponse();
+    throw err;
+  }
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -129,6 +176,9 @@ export async function PATCH(request: Request) {
   }
 
   const action = typeof body.action === "string" ? body.action : "";
+  const orgId = identity.orgId;
+  const tenantId = identity.tenantId;
+  const actorDefault = identity.email ?? identity.userId;
 
   try {
     switch (action) {
@@ -140,9 +190,11 @@ export async function PATCH(request: Request) {
             { status: 400 }
           );
         }
-        const result = runConflictCheck({
+        const result = await runConflictCheck({
+          orgId,
+          tenantId,
           intakeId,
-          checkedBy: typeof body.checkedBy === "string" ? body.checkedBy : undefined,
+          checkedBy: typeof body.checkedBy === "string" ? body.checkedBy : actorDefault,
           opposingPartyOverride:
             typeof body.opposingPartyOverride === "string"
               ? body.opposingPartyOverride
@@ -150,8 +202,9 @@ export async function PATCH(request: Request) {
         });
         return Response.json({
           ok: true,
+          ...(demo ? { demo: true } : {}),
           ...result,
-          snapshot: getDashboardSnapshot(),
+          snapshot: await getDashboardSnapshot(orgId),
         });
       }
 
@@ -163,10 +216,12 @@ export async function PATCH(request: Request) {
             { status: 400 }
           );
         }
-        const result = clearConflictWithWaiver({
+        const result = await clearConflictWithWaiver({
+          orgId,
+          tenantId,
           intakeId,
           partnerName:
-            typeof body.partnerName === "string" ? body.partnerName : "David Sterling, Esq.",
+            typeof body.partnerName === "string" ? body.partnerName : actorDefault,
           waiverNotes:
             typeof body.waiverNotes === "string"
               ? body.waiverNotes
@@ -174,8 +229,9 @@ export async function PATCH(request: Request) {
         });
         return Response.json({
           ok: true,
+          ...(demo ? { demo: true } : {}),
           ...result,
-          snapshot: getDashboardSnapshot(),
+          snapshot: await getDashboardSnapshot(orgId),
         });
       }
 
@@ -188,15 +244,18 @@ export async function PATCH(request: Request) {
             { status: 400 }
           );
         }
-        const result = transitionIntakeStage({
+        const result = await transitionIntakeStage({
+          orgId,
+          tenantId,
           intakeId,
           stage: stage as IntakeStage,
-          actor: typeof body.actor === "string" ? body.actor : undefined,
+          actor: typeof body.actor === "string" ? body.actor : actorDefault,
         });
         return Response.json({
           ok: true,
+          ...(demo ? { demo: true } : {}),
           ...result,
-          snapshot: getDashboardSnapshot(),
+          snapshot: await getDashboardSnapshot(orgId),
         });
       }
 
@@ -212,7 +271,9 @@ export async function PATCH(request: Request) {
             { status: 400 }
           );
         }
-        const result = queueEngagementLetter({
+        const result = await queueEngagementLetter({
+          orgId,
+          tenantId,
           intakeId,
           actionType,
           retainerAmountCents:
@@ -221,12 +282,13 @@ export async function PATCH(request: Request) {
               : undefined,
           customNotes:
             typeof body.customNotes === "string" ? body.customNotes : undefined,
-          draftedBy: typeof body.draftedBy === "string" ? body.draftedBy : undefined,
+          draftedBy: typeof body.draftedBy === "string" ? body.draftedBy : actorDefault,
         });
         return Response.json({
           ok: true,
+          ...(demo ? { demo: true } : {}),
           ...result,
-          snapshot: getDashboardSnapshot(),
+          snapshot: await getDashboardSnapshot(orgId),
         });
       }
 
@@ -238,15 +300,19 @@ export async function PATCH(request: Request) {
             { status: 400 }
           );
         }
-        const result = approveQueuedItem({
+        const result = await approveQueuedItem({
+          orgId,
           approvalId,
           partnerName:
-            typeof body.partnerName === "string" ? body.partnerName : undefined,
+            typeof body.partnerName === "string" ? body.partnerName : actorDefault,
+          rationale:
+            typeof body.rationale === "string" ? body.rationale : undefined,
         });
         return Response.json({
           ok: true,
+          ...(demo ? { demo: true } : {}),
           ...result,
-          snapshot: getDashboardSnapshot(),
+          snapshot: await getDashboardSnapshot(orgId),
         });
       }
 
@@ -258,16 +324,18 @@ export async function PATCH(request: Request) {
             { status: 400 }
           );
         }
-        const result = rejectQueuedItem({
+        const result = await rejectQueuedItem({
+          orgId,
           approvalId,
           partnerName:
-            typeof body.partnerName === "string" ? body.partnerName : undefined,
+            typeof body.partnerName === "string" ? body.partnerName : actorDefault,
           reason: typeof body.reason === "string" ? body.reason : undefined,
         });
         return Response.json({
           ok: true,
+          ...(demo ? { demo: true } : {}),
           ...result,
-          snapshot: getDashboardSnapshot(),
+          snapshot: await getDashboardSnapshot(orgId),
         });
       }
 

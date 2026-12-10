@@ -1,3 +1,8 @@
+import { AmosAuthError } from "@amos/app-sdk";
+import {
+  authenticateWriteRequest,
+  resolveReadRequest,
+} from "../../../lib/amos.ts";
 import {
   addInvoice,
   approveAndDispatchNudge,
@@ -17,7 +22,13 @@ import {
 
 const VALID_BUCKETS = new Set<string>(["15d", "30d", "60d+", "stale_estimate"]);
 const VALID_TRADES = new Set<string>(["roofing", "hvac", "plumbing", "electrical"]);
-const VALID_STATUSES = new Set<string>(["overdue", "stale_estimate", "recovered", "active", "all"]);
+const VALID_STATUSES = new Set<string>([
+  "overdue",
+  "stale_estimate",
+  "recovered",
+  "active",
+  "all",
+]);
 const VALID_CHANNELS = new Set<string>(["sms", "email"]);
 const VALID_TONES = new Set<string>([
   "polite_15d",
@@ -34,36 +45,63 @@ const VALID_RECOVERY_METHODS = new Set<string>([
 ]);
 
 export async function GET(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const bucketParam = url.searchParams.get("bucket");
-  const statusParam = url.searchParams.get("status");
-  const tradeParam = url.searchParams.get("trade");
-  const searchParam = url.searchParams.get("search") ?? undefined;
+  try {
+    const readCtx = await resolveReadRequest(request);
+    const url = new URL(request.url);
+    const bucketParam = url.searchParams.get("bucket");
+    const statusParam = url.searchParams.get("status");
+    const tradeParam = url.searchParams.get("trade");
+    const searchParam = url.searchParams.get("search") ?? undefined;
 
-  const bucket =
-    bucketParam && VALID_BUCKETS.has(bucketParam)
-      ? (bucketParam as AgingBucket)
-      : "all";
-  const status =
-    statusParam && VALID_STATUSES.has(statusParam)
-      ? (statusParam as RecordStatus | "active" | "all")
-      : "all";
-  const trade =
-    tradeParam && VALID_TRADES.has(tradeParam)
-      ? (tradeParam as TradeType)
-      : "all";
+    const bucket =
+      bucketParam && VALID_BUCKETS.has(bucketParam)
+        ? (bucketParam as AgingBucket)
+        : "all";
+    const status =
+      statusParam && VALID_STATUSES.has(statusParam)
+        ? (statusParam as RecordStatus | "active" | "all")
+        : "all";
+    const trade =
+      tradeParam && VALID_TRADES.has(tradeParam)
+        ? (tradeParam as TradeType)
+        : "all";
 
-  const snapshot = getStoreSnapshot({
-    bucket,
-    status,
-    trade,
-    search: searchParam,
-  });
+    const snapshot = await getStoreSnapshot(readCtx.orgId, {
+      bucket,
+      status,
+      trade,
+      search: searchParam,
+    });
 
-  return Response.json(snapshot, { status: 200 });
+    return Response.json(
+      {
+        ...snapshot,
+        ...(readCtx.demo ? { demo: true } : {}),
+        ...(readCtx.readOnlyPreview ? { readOnlyPreview: true } : {}),
+      },
+      { status: 200 }
+    );
+  } catch (err) {
+    if (err instanceof AmosAuthError) return err.toResponse();
+    return Response.json(
+      { error: err instanceof Error ? err.message : "Failed to load invoices." },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(request: Request): Promise<Response> {
+  let identity;
+  let demo = false;
+  try {
+    const auth = await authenticateWriteRequest(request);
+    identity = auth.identity;
+    demo = auth.demo;
+  } catch (err) {
+    if (err instanceof AmosAuthError) return err.toResponse();
+    throw err;
+  }
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -74,11 +112,16 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const customerName = typeof body.customerName === "string" ? body.customerName.trim() : "";
-  const contactName = typeof body.contactName === "string" ? body.contactName.trim() : "";
-  const contactEmail = typeof body.contactEmail === "string" ? body.contactEmail.trim() : "";
-  const contactPhone = typeof body.contactPhone === "string" ? body.contactPhone.trim() : "";
-  const jobTitle = typeof body.jobTitle === "string" ? body.jobTitle.trim() : "";
+  const customerName =
+    typeof body.customerName === "string" ? body.customerName.trim() : "";
+  const contactName =
+    typeof body.contactName === "string" ? body.contactName.trim() : "";
+  const contactEmail =
+    typeof body.contactEmail === "string" ? body.contactEmail.trim() : "";
+  const contactPhone =
+    typeof body.contactPhone === "string" ? body.contactPhone.trim() : "";
+  const jobTitle =
+    typeof body.jobTitle === "string" ? body.jobTitle.trim() : "";
   const tradeRaw = typeof body.trade === "string" ? body.trade : "roofing";
   const recordTypeRaw =
     typeof body.recordType === "string" ? body.recordType : "invoice";
@@ -86,8 +129,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!customerName || !contactName || !jobTitle) {
     return Response.json(
       {
-        error:
-          "customerName, contactName, and jobTitle are required fields.",
+        error: "customerName, contactName, and jobTitle are required fields.",
       },
       { status: 400 }
     );
@@ -141,7 +183,9 @@ export async function POST(request: Request): Promise<Response> {
       ? (body.bucket as AgingBucket)
       : undefined;
 
-  const { record, receipt } = addInvoice({
+  const { record, receipt, operationReceipt } = await addInvoice({
+    orgId: identity.orgId,
+    tenantId: identity.tenantId,
     customerName,
     contactName,
     contactEmail: contactEmail || "billing@customer.example.com",
@@ -152,15 +196,20 @@ export async function POST(request: Request): Promise<Response> {
     daysAging: Math.round(daysAgingNum),
     recordType: (recordTypeRaw === "estimate" ? "estimate" : "invoice") as RecordType,
     bucket: explicitBucket,
-    actor: typeof body.actor === "string" ? body.actor : "Shop Owner",
+    actor:
+      typeof body.actor === "string"
+        ? body.actor
+        : identity.email ?? identity.userId,
   });
 
-  const snapshot = getStoreSnapshot();
+  const snapshot = await getStoreSnapshot(identity.orgId);
   return Response.json(
     {
       ok: true,
+      ...(demo ? { demo: true } : {}),
       record,
       receipt,
+      operationReceipt,
       snapshot,
     },
     { status: 201 }
@@ -168,6 +217,17 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 export async function PATCH(request: Request): Promise<Response> {
+  let identity;
+  let demo = false;
+  try {
+    const auth = await authenticateWriteRequest(request);
+    identity = auth.identity;
+    demo = auth.demo;
+  } catch (err) {
+    if (err instanceof AmosAuthError) return err.toResponse();
+    throw err;
+  }
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -179,6 +239,9 @@ export async function PATCH(request: Request): Promise<Response> {
   }
 
   const action = typeof body.action === "string" ? body.action : "";
+  const orgId = identity.orgId;
+  const tenantId = identity.tenantId;
+  const actorDefault = identity.email ?? identity.userId;
 
   try {
     if (action === "draft_nudge") {
@@ -199,10 +262,11 @@ export async function PATCH(request: Request): Promise<Response> {
           : undefined;
       const customNote =
         typeof body.customNote === "string" ? body.customNote : undefined;
-      const actor =
-        typeof body.actor === "string" ? body.actor : "amos-ar-agent";
+      const actor = typeof body.actor === "string" ? body.actor : actorDefault;
 
-      const result = draftRecoveryNudge({
+      const result = await draftRecoveryNudge({
+        orgId,
+        tenantId,
         invoiceId,
         channel,
         tone,
@@ -213,9 +277,10 @@ export async function PATCH(request: Request): Promise<Response> {
       return Response.json(
         {
           ok: true,
+          ...(demo ? { demo: true } : {}),
           action,
           ...result,
-          snapshot: getStoreSnapshot(),
+          snapshot: await getStoreSnapshot(orgId),
         },
         { status: 200 }
       );
@@ -233,20 +298,23 @@ export async function PATCH(request: Request): Promise<Response> {
         typeof body.channel === "string" && VALID_CHANNELS.has(body.channel)
           ? (body.channel as NudgeChannel)
           : undefined;
-      const result = editRecoveryNudge({
+      const result = await editRecoveryNudge({
+        orgId,
+        tenantId,
         nudgeId,
         subject: typeof body.subject === "string" ? body.subject : undefined,
         body: typeof body.body === "string" ? body.body : undefined,
         channel,
-        actor: typeof body.actor === "string" ? body.actor : "Shop Owner",
+        actor: typeof body.actor === "string" ? body.actor : actorDefault,
       });
 
       return Response.json(
         {
           ok: true,
+          ...(demo ? { demo: true } : {}),
           action,
           ...result,
-          snapshot: getStoreSnapshot(),
+          snapshot: await getStoreSnapshot(orgId),
         },
         { status: 200 }
       );
@@ -260,14 +328,14 @@ export async function PATCH(request: Request): Promise<Response> {
           { status: 400 }
         );
       }
-      const result = approveAndDispatchNudge({
+      const result = await approveAndDispatchNudge({
+        orgId,
         nudgeId,
-        approver:
-          typeof body.approver === "string" ? body.approver : "Shop Owner",
+        approver: typeof body.approver === "string" ? body.approver : actorDefault,
+        rationale:
+          typeof body.rationale === "string" ? body.rationale : undefined,
         editedSubject:
-          typeof body.editedSubject === "string"
-            ? body.editedSubject
-            : undefined,
+          typeof body.editedSubject === "string" ? body.editedSubject : undefined,
         editedBody:
           typeof body.editedBody === "string" ? body.editedBody : undefined,
       });
@@ -275,9 +343,10 @@ export async function PATCH(request: Request): Promise<Response> {
       return Response.json(
         {
           ok: true,
+          ...(demo ? { demo: true } : {}),
           action,
           ...result,
-          snapshot: getStoreSnapshot(),
+          snapshot: await getStoreSnapshot(orgId),
         },
         { status: 200 }
       );
@@ -291,19 +360,20 @@ export async function PATCH(request: Request): Promise<Response> {
           { status: 400 }
         );
       }
-      const result = rejectRecoveryNudge({
+      const result = await rejectRecoveryNudge({
+        orgId,
         nudgeId,
         reason: typeof body.reason === "string" ? body.reason : undefined,
-        approver:
-          typeof body.approver === "string" ? body.approver : "Shop Owner",
+        approver: typeof body.approver === "string" ? body.approver : actorDefault,
       });
 
       return Response.json(
         {
           ok: true,
+          ...(demo ? { demo: true } : {}),
           action,
           ...result,
-          snapshot: getStoreSnapshot(),
+          snapshot: await getStoreSnapshot(orgId),
         },
         { status: 200 }
       );
@@ -322,22 +392,25 @@ export async function PATCH(request: Request): Promise<Response> {
         VALID_RECOVERY_METHODS.has(body.recoveryMethod)
           ? (body.recoveryMethod as RecoveryMethod)
           : undefined;
-      const result = markInvoiceRecovered({
+      const result = await markInvoiceRecovered({
+        orgId,
+        tenantId,
         invoiceId,
         recoveryMethod,
         paymentReference:
           typeof body.paymentReference === "string"
             ? body.paymentReference
             : undefined,
-        actor: typeof body.actor === "string" ? body.actor : "Shop Owner",
+        actor: typeof body.actor === "string" ? body.actor : actorDefault,
       });
 
       return Response.json(
         {
           ok: true,
+          ...(demo ? { demo: true } : {}),
           action,
           ...result,
-          snapshot: getStoreSnapshot(),
+          snapshot: await getStoreSnapshot(orgId),
         },
         { status: 200 }
       );

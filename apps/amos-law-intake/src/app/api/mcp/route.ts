@@ -1,4 +1,5 @@
-import { APP_NAME, APP_SLUG, APP_VERSION } from "../../../lib/config.ts";
+import { createMcpHandler, type AmosDb, type McpHandler } from "@amos/app-sdk";
+import { APP_CONFIG, DEMO_ORG_ID, ensureAppSchema, getDb } from "../../../lib/amos.ts";
 import {
   createIntake,
   getDashboardSnapshot,
@@ -8,258 +9,134 @@ import {
   type Urgency,
 } from "../../../lib/store.ts";
 
-interface JsonRpcRequest {
-  jsonrpc?: string;
-  id?: string | number | null;
-  method?: string;
-  params?: Record<string, unknown>;
-}
+let cachedDb: AmosDb | null = null;
+let cachedHandler: McpHandler | null = null;
 
-const MCP_TOOLS = [
-  {
-    name: "list_intakes",
-    description:
-      "List client legal intakes on the Law Firm Intake & Matter Desk triage board with live KPI metrics and optional stage/practiceArea filters.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        stage: {
-          type: "string",
-          enum: ["all", "new", "conflict_check", "engagement_sent", "retained", "declined"],
-          description: "Optional intake pipeline stage filter.",
-        },
-        practiceArea: {
-          type: "string",
-          description: "Optional practice area filter.",
-        },
-        query: {
-          type: "string",
-          description: "Optional keyword search across client, opposing party, or matter title.",
-        },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "create_intake",
-    description:
-      "Create a new prospective client intake record on the firm triage board and log an OperationReceipt.",
-    inputSchema: {
-      type: "object",
-      required: ["clientName", "clientEmail", "practiceArea", "summary"],
-      properties: {
-        clientName: { type: "string", description: "Prospective client full name." },
-        clientEmail: { type: "string", description: "Prospective client email address." },
-        companyName: { type: "string", description: "Optional business or organization name." },
-        practiceArea: {
-          type: "string",
-          enum: [
-            "Commercial Litigation",
-            "Real Estate & Leasing",
-            "Estate Planning",
-            "Employment Defense",
-            "Corporate & Formation",
-            "Intellectual Property",
-          ],
-          description: "Legal practice area for attorney routing.",
-        },
-        matterTitle: { type: "string", description: "Short descriptive matter title." },
-        opposingParty: {
-          type: "string",
-          description: "Named opposing party or adverse entity for Bar conflict screening.",
-        },
-        urgency: {
-          type: "string",
-          enum: ["standard", "high", "urgent"],
-          description: "Matter urgency level.",
-        },
-        summary: { type: "string", description: "Concise legal matter summary." },
-        estimatedRetainerCents: {
-          type: "number",
-          description: "Optional initial retainer estimate in USD cents (e.g. 500000 = $5,000).",
-        },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "run_conflict_check",
-    description:
-      "Execute an automated conflict-of-interest check for an intake against the firm's existing clients, former matters, and adverse parties, recording a timestamped receipt.",
-    inputSchema: {
-      type: "object",
-      required: ["intakeId"],
-      properties: {
-        intakeId: {
-          type: "string",
-          description: "Intake ID (e.g. int-101) or Matter Number (e.g. MAT-2026-0101).",
-        },
-        checkedBy: {
-          type: "string",
-          description: "Name of attorney or agent initiating the conflict check.",
-        },
-        opposingPartyOverride: {
-          type: "string",
-          description: "Optional updated opposing party string to screen.",
-        },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "queue_engagement_letter",
-    description:
-      "Draft an engagement letter and Stripe Connect retainer link for a matter and place it into the mandatory Partner Approval Queue (pending_approval). NEVER sends external email without explicit human partner approval.",
-    inputSchema: {
-      type: "object",
-      required: ["intakeId"],
-      properties: {
-        intakeId: {
-          type: "string",
-          description: "Intake ID (e.g. int-103) or Matter Number (e.g. MAT-2026-0103).",
-        },
-        actionType: {
-          type: "string",
-          enum: ["engagement_letter", "retainer_followup"],
-          description: "Type of client communication draft to queue for partner approval.",
-        },
-        retainerAmountCents: {
-          type: "number",
-          description: "Optional retainer amount override in USD cents.",
-        },
-        customNotes: {
-          type: "string",
-          description: "Optional custom scope clauses or attorney instructions.",
-        },
-      },
-      additionalProperties: false,
-    },
-  },
-];
-
-function jsonRpcResult(id: string | number | null, result: unknown) {
-  return Response.json({
-    jsonrpc: "2.0",
-    id,
-    result,
-  });
-}
-
-function jsonRpcError(
-  id: string | number | null,
-  code: number,
-  message: string,
-  status = 200
-) {
-  return Response.json(
-    {
-      jsonrpc: "2.0",
-      id,
-      error: {
-        code,
-        message,
-      },
-    },
-    { status }
-  );
-}
-
-export async function GET() {
-  return Response.json({
-    ok: true,
-    protocol: "mcp-jsonrpc-2.0",
-    server: {
-      name: APP_SLUG,
-      displayName: APP_NAME,
-      version: APP_VERSION,
-    },
-    endpoint: "/api/mcp",
-    tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
-  });
-}
-
-export async function POST(request: Request) {
-  let payload: JsonRpcRequest;
-  try {
-    payload = (await request.json()) as JsonRpcRequest;
-  } catch {
-    return jsonRpcError(null, -32700, "Parse error: invalid JSON body", 400);
+function getMcpHandler(): McpHandler {
+  const db = getDb();
+  if (cachedHandler && cachedDb === db) {
+    return cachedHandler;
   }
 
-  const id = payload.id ?? null;
-
-  if (payload.jsonrpc !== "2.0" || typeof payload.method !== "string") {
-    return jsonRpcError(
-      id,
-      -32600,
-      "Invalid Request: jsonrpc must be '2.0' and method must be a string",
-      400
-    );
-  }
-
-  switch (payload.method) {
-    case "initialize": {
-      return jsonRpcResult(id, {
-        protocolVersion: "2024-11-05",
-        capabilities: {
-          tools: { listChanged: false },
+  cachedDb = db;
+  cachedHandler = createMcpHandler({
+    appName: APP_CONFIG.name,
+    appSlug: APP_CONFIG.slug,
+    version: APP_CONFIG.version,
+    db,
+    instructions:
+      "Governed Law Firm Intake & Matter Desk MCP Server. External client communications (engagement letters & retainer follow-ups) MUST be queued via queue_engagement_letter into pending_approval for human partner sign-off via AMOS Portfolio Inbox. Write tools require verified AMOS identity + 'app.access' entitlement and automatically emit canonical OperationReceipt v2 records.",
+    auth: {
+      requireAuthForReads: false,
+      defaultEntitlement: "app.access",
+    },
+    tools: [
+      {
+        name: "list_intakes",
+        description:
+          "List client legal intakes on the Law Firm Intake & Matter Desk triage board with live KPI metrics and optional stage/practiceArea filters.",
+        access: "read",
+        inputSchema: {
+          type: "object",
+          properties: {
+            stage: {
+              type: "string",
+              enum: [
+                "all",
+                "new",
+                "conflict_check",
+                "engagement_sent",
+                "retained",
+                "declined",
+              ],
+              description: "Optional intake pipeline stage filter.",
+            },
+            practiceArea: {
+              type: "string",
+              description: "Optional practice area filter.",
+            },
+            query: {
+              type: "string",
+              description:
+                "Optional keyword search across client, opposing party, or matter title.",
+            },
+          },
+          additionalProperties: false,
         },
-        serverInfo: {
-          name: APP_SLUG,
-          version: APP_VERSION,
-        },
-        instructions:
-          "Governed Law Firm Intake & Matter Desk MCP Server. External client communications (engagement letters & retainer follow-ups) MUST be queued via queue_engagement_letter into pending_approval for human partner sign-off.",
-      });
-    }
-
-    case "notifications/initialized": {
-      return jsonRpcResult(id, {});
-    }
-
-    case "ping": {
-      return jsonRpcResult(id, { ok: true, timestamp: new Date().toISOString() });
-    }
-
-    case "tools/list": {
-      return jsonRpcResult(id, {
-        tools: MCP_TOOLS,
-      });
-    }
-
-    case "tools/call": {
-      const params = payload.params ?? {};
-      const toolName = typeof params.name === "string" ? params.name : "";
-      const args =
-        params.arguments && typeof params.arguments === "object"
-          ? (params.arguments as Record<string, unknown>)
-          : {};
-
-      if (!toolName) {
-        return jsonRpcError(id, -32602, "Invalid params: tools/call requires 'name'");
-      }
-
-      try {
-        if (toolName === "list_intakes") {
-          const snapshot = getDashboardSnapshot({
+        handler: async (args, ctx) => {
+          await ensureAppSchema();
+          const orgId = ctx.identity?.orgId ?? DEMO_ORG_ID;
+          const snapshot = await getDashboardSnapshot(orgId, {
             stage: typeof args.stage === "string" ? args.stage : null,
             practiceArea:
               typeof args.practiceArea === "string" ? args.practiceArea : null,
             q: typeof args.query === "string" ? args.query : null,
           });
-          const structured = {
+          return {
+            orgId,
+            storageMode: db.storageMode,
             metrics: snapshot.metrics,
             count: snapshot.intakes.length,
             intakes: snapshot.intakes,
           };
-          return jsonRpcResult(id, {
-            content: [{ type: "text", text: JSON.stringify(structured, null, 2) }],
-            structuredContent: structured,
-            isError: false,
-          });
-        }
-
-        if (toolName === "create_intake") {
+        },
+      },
+      {
+        name: "create_intake",
+        description:
+          "Create a new prospective client intake record on the firm triage board and emit a canonical OperationReceipt v2.",
+        access: "write",
+        requiredEntitlement: "app.access",
+        scopeClassification: "data_modifying",
+        guardrails: ["org_scoped_persistence", "bar_conflict_screening_required"],
+        inputSchema: {
+          type: "object",
+          required: ["clientName", "clientEmail", "practiceArea", "summary"],
+          properties: {
+            clientName: { type: "string", description: "Prospective client full name." },
+            clientEmail: {
+              type: "string",
+              description: "Prospective client email address.",
+            },
+            companyName: {
+              type: "string",
+              description: "Optional business or organization name.",
+            },
+            practiceArea: {
+              type: "string",
+              enum: [
+                "Commercial Litigation",
+                "Real Estate & Leasing",
+                "Estate Planning",
+                "Employment Defense",
+                "Corporate & Formation",
+                "Intellectual Property",
+              ],
+              description: "Legal practice area for attorney routing.",
+            },
+            matterTitle: { type: "string", description: "Short descriptive matter title." },
+            opposingParty: {
+              type: "string",
+              description:
+                "Named opposing party or adverse entity for Bar conflict screening.",
+            },
+            urgency: {
+              type: "string",
+              enum: ["standard", "high", "urgent"],
+              description: "Matter urgency level.",
+            },
+            summary: { type: "string", description: "Concise legal matter summary." },
+            estimatedRetainerCents: {
+              type: "number",
+              description:
+                "Optional initial retainer estimate in USD cents (e.g. 500000 = $5,000).",
+            },
+          },
+          additionalProperties: false,
+        },
+        handler: async (args, ctx) => {
+          await ensureAppSchema();
+          const identity = ctx.identity!;
           const clientName =
             typeof args.clientName === "string" ? args.clientName.trim() : "";
           const clientEmail =
@@ -271,14 +148,15 @@ export async function POST(request: Request) {
               : ("Commercial Litigation" as PracticeArea);
 
           if (!clientName || !clientEmail || !summary) {
-            return jsonRpcError(
-              id,
-              -32602,
-              "Invalid params: create_intake requires clientName, clientEmail, and summary"
+            throw new Error(
+              "create_intake requires clientName, clientEmail, and summary"
             );
           }
 
-          const { intake, receipt } = createIntake({
+          const { intake, operationReceipt } = await createIntake({
+            orgId: identity.orgId,
+            tenantId: identity.tenantId,
+            actor: identity.email ?? identity.userId,
             clientName,
             clientEmail,
             companyName:
@@ -302,58 +180,124 @@ export async function POST(request: Request) {
             source: "mcp_agent",
           });
 
-          const structured = { intake, receipt };
-          return jsonRpcResult(id, {
-            content: [{ type: "text", text: JSON.stringify(structured, null, 2) }],
-            structuredContent: structured,
-            isError: false,
-          });
-        }
-
-        if (toolName === "run_conflict_check") {
+          return {
+            intake,
+            domainReceipt: operationReceipt,
+          };
+        },
+      },
+      {
+        name: "run_conflict_check",
+        description:
+          "Execute an automated conflict-of-interest check for an intake against the firm's existing clients, former matters, and adverse parties, recording a canonical OperationReceipt v2 and queueing partner waiver approval if conflicts are detected.",
+        access: "write",
+        requiredEntitlement: "app.access",
+        scopeClassification: "data_modifying",
+        guardrails: ["bar_conflict_screening", "model_rule_1_9_enforcement"],
+        inputSchema: {
+          type: "object",
+          required: ["intakeId"],
+          properties: {
+            intakeId: {
+              type: "string",
+              description:
+                "Intake ID (e.g. int-101) or Matter Number (e.g. MAT-2026-0101).",
+            },
+            checkedBy: {
+              type: "string",
+              description: "Name of attorney or agent initiating the conflict check.",
+            },
+            opposingPartyOverride: {
+              type: "string",
+              description: "Optional updated opposing party string to screen.",
+            },
+          },
+          additionalProperties: false,
+        },
+        handler: async (args, ctx) => {
+          await ensureAppSchema();
+          const identity = ctx.identity!;
           const intakeId =
             typeof args.intakeId === "string" ? args.intakeId.trim() : "";
           if (!intakeId) {
-            return jsonRpcError(
-              id,
-              -32602,
-              "Invalid params: run_conflict_check requires intakeId"
-            );
+            throw new Error("run_conflict_check requires intakeId");
           }
-          const result = runConflictCheck({
+
+          const result = await runConflictCheck({
+            orgId: identity.orgId,
+            tenantId: identity.tenantId,
             intakeId,
             checkedBy:
               typeof args.checkedBy === "string"
                 ? args.checkedBy
-                : "AMOS MCP Conflict Agent",
+                : identity.email ?? "AMOS MCP Conflict Agent",
             actorType: "mcp_client",
             opposingPartyOverride:
               typeof args.opposingPartyOverride === "string"
                 ? args.opposingPartyOverride
                 : undefined,
           });
-          return jsonRpcResult(id, {
-            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-            structuredContent: result,
-            isError: false,
-          });
-        }
 
-        if (toolName === "queue_engagement_letter") {
+          return {
+            intake: result.intake,
+            conflictCheck: result.conflictCheck,
+            ...(result.conflictOverrideApproval
+              ? { conflictOverrideApproval: result.conflictOverrideApproval }
+              : {}),
+            domainReceipt: result.operationReceipt,
+          };
+        },
+      },
+      {
+        name: "queue_engagement_letter",
+        description:
+          "Draft an engagement letter and Stripe Connect retainer link for a matter and place it into the mandatory Partner Approval Queue (pending_approval) synced to AMOS Portfolio Inbox. NEVER sends external email without explicit human partner approval.",
+        access: "write",
+        requiredEntitlement: "app.access",
+        scopeClassification: "data_modifying",
+        guardrails: ["partner_approval_gate", "no_auto_external_dispatch"],
+        inputSchema: {
+          type: "object",
+          required: ["intakeId"],
+          properties: {
+            intakeId: {
+              type: "string",
+              description:
+                "Intake ID (e.g. int-103) or Matter Number (e.g. MAT-2026-0103).",
+            },
+            actionType: {
+              type: "string",
+              enum: ["engagement_letter", "retainer_followup"],
+              description:
+                "Type of client communication draft to queue for partner approval.",
+            },
+            retainerAmountCents: {
+              type: "number",
+              description: "Optional retainer amount override in USD cents.",
+            },
+            customNotes: {
+              type: "string",
+              description: "Optional custom scope clauses or attorney instructions.",
+            },
+          },
+          additionalProperties: false,
+        },
+        handler: async (args, ctx) => {
+          await ensureAppSchema();
+          const identity = ctx.identity!;
           const intakeId =
             typeof args.intakeId === "string" ? args.intakeId.trim() : "";
           if (!intakeId) {
-            return jsonRpcError(
-              id,
-              -32602,
-              "Invalid params: queue_engagement_letter requires intakeId"
-            );
+            throw new Error("queue_engagement_letter requires intakeId");
           }
+
           const actionType =
             args.actionType === "retainer_followup"
               ? "retainer_followup"
               : "engagement_letter";
-          const result = queueEngagementLetter({
+          const result = await queueEngagementLetter({
+            orgId: identity.orgId,
+            tenantId: identity.tenantId,
             intakeId,
             actionType,
             retainerAmountCents:
@@ -362,34 +306,30 @@ export async function POST(request: Request) {
                 : undefined,
             customNotes:
               typeof args.customNotes === "string" ? args.customNotes : undefined,
-            draftedBy: "AMOS MCP Legal Ops Agent",
+            draftedBy: identity.email ?? "AMOS MCP Legal Ops Agent",
             actorType: "mcp_client",
           });
 
-          const structured = {
+          return {
             governanceNotice:
-              "Queued into mandatory Partner Approval Queue (status: pending_approval). External dispatch is blocked until a human partner clicks Approve & Send.",
-            ...result,
+              "Queued into mandatory Partner Approval Queue (status: pending_approval) and synced to AMOS Portfolio Inbox. External dispatch is blocked until a human partner approves.",
+            approval: result.approval,
+            approvalRecord: result.approvalRecord,
+            approvalReceipt: result.operationReceipt,
+            forwarded: result.forwarded,
           };
+        },
+      },
+    ],
+  });
 
-          return jsonRpcResult(id, {
-            content: [{ type: "text", text: JSON.stringify(structured, null, 2) }],
-            structuredContent: structured,
-            isError: false,
-          });
-        }
+  return cachedHandler;
+}
 
-        return jsonRpcError(id, -32602, `Unknown tool: ${toolName}`);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "Tool execution failed";
-        return jsonRpcResult(id, {
-          content: [{ type: "text", text: JSON.stringify({ error: message }) }],
-          isError: true,
-        });
-      }
-    }
+export async function GET(request?: Request) {
+  return getMcpHandler().GET(request);
+}
 
-    default:
-      return jsonRpcError(id, -32601, `Method not found: ${payload.method}`);
-  }
+export async function POST(request: Request) {
+  return getMcpHandler().POST(request);
 }

@@ -1,4 +1,18 @@
-import { createHash } from "node:crypto";
+import {
+  createApprovalRequest,
+  createOperationReceiptV2,
+  getApprovalRequest,
+  listApprovalRequests,
+  listReceipts,
+  persistAndEmitReceipt,
+  resolveApprovalRequest,
+  sha256Canonical,
+  type ApprovalFeedbackSignal,
+  type ApprovalPlatformOptions,
+  type ApprovalRequestRecord,
+  type OperationReceiptV2,
+} from "@amos/app-sdk";
+import { APP_SLUG, DEMO_ORG_ID, ensureAppSchema, getDb } from "./amos.ts";
 
 export type AgingBucket = "15d" | "30d" | "60d+" | "stale_estimate";
 export type TradeType = "roofing" | "hvac" | "plumbing" | "electrical";
@@ -75,11 +89,14 @@ export interface RecoveryNudge {
   dispatchedAt?: string;
   rejectionReason?: string;
   receiptHash?: string;
+  platformInboxId?: string | null;
 }
 
 export interface AuditReceipt {
   id: string;
   hash: string;
+  receiptVersion?: "2";
+  derivedVerdict?: "verified" | "failed";
   timestamp: string;
   actor: string;
   action: ReceiptAction;
@@ -105,25 +122,39 @@ export interface RecoveryMetrics {
 }
 
 export interface StoreSnapshot {
+  orgId: string;
+  storageMode: "postgres" | "file-dev";
   metrics: RecoveryMetrics;
   invoices: RecoveryRecord[];
   nudges: RecoveryNudge[];
   receipts: AuditReceipt[];
 }
 
-interface InternalStoreState {
-  records: RecoveryRecord[];
-  nudges: RecoveryNudge[];
-  receipts: AuditReceipt[];
+interface OrgCounters {
   invoiceSeq: number;
   estimateSeq: number;
   nudgeSeq: number;
-  receiptSeq: number;
 }
 
-function makeReceiptHash(payload: string): string {
-  return `rcpt_${createHash("sha256").update(payload).digest("hex").slice(0, 16)}`;
+interface NudgeApprovalPayload {
+  invoiceId: string;
+  customerName: string;
+  contactName: string;
+  recipient: string;
+  amountCents: number;
+  bucket: AgingBucket;
+  channel: NudgeChannel;
+  tone: NudgeTone;
+  subject: string;
+  body: string;
+  paymentLink: string;
+  draftedBy: string;
 }
+
+const RECORDS_COLLECTION = "recovery_records";
+const META_COLLECTION = "recovery_meta";
+const COUNTERS_KEY = "counters";
+const SEEDED_KEY = "seeded";
 
 function formatMoneyForMessage(amountCents: number): string {
   return new Intl.NumberFormat("en-US", {
@@ -202,7 +233,6 @@ function buildNudgeCopy(
     return { subject, body };
   }
 
-  // estimate_followup
   const subject = `Crew slot open for your estimate ${record.id} (${record.jobTitle})`;
   const body =
     channel === "sms"
@@ -211,7 +241,10 @@ function buildNudgeCopy(
   return { subject, body };
 }
 
-function createSeedState(): InternalStoreState {
+function createDemoSeedRecords(): {
+  records: RecoveryRecord[];
+  counters: OrgCounters;
+} {
   const records: RecoveryRecord[] = [
     {
       id: "INV-4821",
@@ -395,277 +428,345 @@ function createSeedState(): InternalStoreState {
     },
   ];
 
-  const inv4912 = records.find((r) => r.id === "INV-4912")!;
-  const inv4874 = records.find((r) => r.id === "INV-4874")!;
-  const inv4821 = records.find((r) => r.id === "INV-4821")!;
-  const inv4802 = records.find((r) => r.id === "INV-4802")!;
-  const inv4815 = records.find((r) => r.id === "INV-4815")!;
+  return {
+    records,
+    counters: {
+      invoiceSeq: 4932,
+      estimateSeq: 2119,
+      nudgeSeq: 904,
+    },
+  };
+}
 
-  const copy4912 = buildNudgeCopy(inv4912, "polite_15d", "sms");
-  const copy4874 = buildNudgeCopy(inv4874, "firm_30d", "sms");
-  const copy4821 = buildNudgeCopy(inv4821, "escalation_60d", "email");
-  const copy4802 = buildNudgeCopy(inv4802, "firm_30d", "sms");
-  const copy4815 = buildNudgeCopy(inv4815, "polite_15d", "email");
+function toRecoveryNudge(record: ApprovalRequestRecord): RecoveryNudge {
+  const payload = (record.payload ?? {}) as Partial<NudgeApprovalPayload>;
+  const isSuperseded =
+    record.status === "denied" &&
+    Boolean(record.decision_rationale?.includes("Automatically closed after payment recovery"));
+  const status: NudgeStatus =
+    record.status === "approved"
+      ? "dispatched"
+      : isSuperseded
+        ? "superseded"
+        : record.status === "denied" ||
+            record.status === "cancelled" ||
+            record.status === "expired"
+          ? "rejected"
+          : "pending_approval";
 
-  const nudges: RecoveryNudge[] = [
-    {
-      id: "NDG-903",
-      invoiceId: inv4821.id,
-      customerName: inv4821.customerName,
-      contactName: inv4821.contactName,
-      recipient: inv4821.contactEmail,
-      amountCents: inv4821.amountCents,
-      bucket: inv4821.bucket,
-      channel: "email",
-      tone: "escalation_60d",
-      subject: copy4821.subject,
-      body: copy4821.body,
-      paymentLink: inv4821.paymentLink,
-      status: "pending_approval",
-      draftedBy: "amos-ar-agent",
-      createdAt: "2026-12-09T13:15:00Z",
-      updatedAt: "2026-12-09T13:15:00Z",
-    },
-    {
-      id: "NDG-902",
-      invoiceId: inv4874.id,
-      customerName: inv4874.customerName,
-      contactName: inv4874.contactName,
-      recipient: inv4874.contactPhone,
-      amountCents: inv4874.amountCents,
-      bucket: inv4874.bucket,
-      channel: "sms",
-      tone: "firm_30d",
-      subject: copy4874.subject,
-      body: copy4874.body,
-      paymentLink: inv4874.paymentLink,
-      status: "pending_approval",
-      draftedBy: "amos-ar-agent",
-      createdAt: "2026-12-09T13:12:00Z",
-      updatedAt: "2026-12-09T13:12:00Z",
-    },
-    {
-      id: "NDG-901",
-      invoiceId: inv4912.id,
-      customerName: inv4912.customerName,
-      contactName: inv4912.contactName,
-      recipient: inv4912.contactPhone,
-      amountCents: inv4912.amountCents,
-      bucket: inv4912.bucket,
-      channel: "sms",
-      tone: "polite_15d",
-      subject: copy4912.subject,
-      body: copy4912.body,
-      paymentLink: inv4912.paymentLink,
-      status: "pending_approval",
-      draftedBy: "amos-ar-agent",
-      createdAt: "2026-12-09T13:10:00Z",
-      updatedAt: "2026-12-09T13:10:00Z",
-    },
-    {
-      id: "NDG-884",
-      invoiceId: inv4802.id,
-      customerName: inv4802.customerName,
-      contactName: inv4802.contactName,
-      recipient: inv4802.contactPhone,
-      amountCents: inv4802.amountCents,
-      bucket: inv4802.bucket,
-      channel: "sms",
-      tone: "firm_30d",
-      subject: copy4802.subject,
-      body: copy4802.body,
-      paymentLink: inv4802.paymentLink,
-      status: "dispatched",
-      draftedBy: "amos-ar-agent",
-      createdAt: "2026-12-03T13:50:00Z",
-      updatedAt: "2026-12-03T14:05:00Z",
-      reviewedBy: "Shop Owner",
-      reviewedAt: "2026-12-03T14:05:00Z",
-      dispatchedAt: "2026-12-03T14:05:00Z",
-      receiptHash: makeReceiptHash("NDG-884|INV-4802|dispatched|2026-12-03T14:05:00Z"),
-    },
-    {
-      id: "NDG-879",
-      invoiceId: inv4815.id,
-      customerName: inv4815.customerName,
-      contactName: inv4815.contactName,
-      recipient: inv4815.contactEmail,
-      amountCents: inv4815.amountCents,
-      bucket: inv4815.bucket,
-      channel: "email",
-      tone: "polite_15d",
-      subject: copy4815.subject,
-      body: copy4815.body,
-      paymentLink: inv4815.paymentLink,
-      status: "dispatched",
-      draftedBy: "amos-ar-agent",
-      createdAt: "2026-12-05T13:00:00Z",
-      updatedAt: "2026-12-05T13:30:00Z",
-      reviewedBy: "Shop Owner",
-      reviewedAt: "2026-12-05T13:30:00Z",
-      dispatchedAt: "2026-12-05T13:30:00Z",
-      receiptHash: makeReceiptHash("NDG-879|INV-4815|dispatched|2026-12-05T13:30:00Z"),
-    },
-  ];
+  return {
+    id: record.id,
+    invoiceId: payload.invoiceId ?? record.target_ref ?? "INV-UNKNOWN",
+    customerName: payload.customerName ?? "Customer",
+    contactName: payload.contactName ?? "Contact",
+    recipient: payload.recipient ?? "",
+    amountCents: typeof payload.amountCents === "number" ? payload.amountCents : 0,
+    bucket: payload.bucket ?? "30d",
+    channel: payload.channel === "email" ? "email" : "sms",
+    tone: payload.tone ?? "firm_30d",
+    subject: payload.subject ?? record.title,
+    body: payload.body ?? record.summary,
+    paymentLink: payload.paymentLink ?? "",
+    status,
+    draftedBy: payload.draftedBy ?? record.requested_by,
+    createdAt: record.created_at,
+    updatedAt: record.updated_at,
+    reviewedBy: record.decision_actor ?? undefined,
+    reviewedAt: record.decision_at ?? undefined,
+    dispatchedAt: status === "dispatched" ? record.decision_at ?? undefined : undefined,
+    rejectionReason:
+      status === "rejected" || status === "superseded"
+        ? record.decision_rationale ?? undefined
+        : undefined,
+    receiptHash: record.receipt_id
+      ? `rcpt_${record.payload_digest.replace(/^sha256:/, "").slice(0, 16)}`
+      : undefined,
+    platformInboxId: record.platform_inbox_id,
+  };
+}
 
-  const receipts: AuditReceipt[] = [
-    {
-      id: "REC-405",
-      hash: makeReceiptHash("REC-405|NDG-903|INV-4821|nudge_drafted"),
-      timestamp: "2026-12-09T13:15:00Z",
-      actor: "amos-ar-agent",
-      action: "nudge_drafted",
-      invoiceId: "INV-4821",
-      nudgeId: "NDG-903",
-      summary:
-        "Queued 60d+ owner escalation email for Oakridge HOA Building B ($24,800) awaiting owner approval.",
-      metadata: {
+function mapOperationToReceiptAction(operation: string): ReceiptAction {
+  if (operation === "invoice.created" || operation === "invoice_created") {
+    return "invoice_created";
+  }
+  if (operation === "invoice.recovered" || operation === "invoice_recovered" || operation === "mcp.tools.call.mark_invoice_recovered") {
+    return "invoice_recovered";
+  }
+  if (operation === "nudge.edited" || operation === "nudge_edited") {
+    return "nudge_edited";
+  }
+  if (operation === "approval.approved" || operation === "nudge_approved_dispatched") {
+    return "nudge_approved_dispatched";
+  }
+  if (operation === "approval.denied" || operation === "nudge_rejected") {
+    return "nudge_rejected";
+  }
+  return "nudge_drafted";
+}
+
+export function toAuditReceipt(receipt: OperationReceiptV2): AuditReceipt {
+  const meta = (receipt.metadata ?? {}) as Record<string, unknown>;
+  const safeMeta: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(meta)) {
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+      safeMeta[k] = v;
+    }
+  }
+
+  return {
+    id: receipt.receipt_id,
+    hash: `rcpt_${receipt.receipt_hash.slice(0, 16)}`,
+    receiptVersion: receipt.receipt_version,
+    derivedVerdict: receipt.derived_verdict,
+    timestamp: receipt.created_at,
+    actor: receipt.actor,
+    action: mapOperationToReceiptAction(receipt.operation),
+    invoiceId:
+      typeof meta.invoiceId === "string"
+        ? meta.invoiceId
+        : typeof meta.target_ref === "string"
+          ? meta.target_ref
+          : receipt.receipt_id,
+    nudgeId: typeof meta.nudgeId === "string" ? meta.nudgeId : undefined,
+    summary: receipt.result_summary ?? receipt.intent.summary,
+    metadata: safeMeta,
+  };
+}
+
+async function ensureOrgInitialized(orgId: string): Promise<void> {
+  await ensureAppSchema();
+  const db = getDb();
+
+  const alreadySeeded = await db.withOrg(orgId, async (ctx) => {
+    const marker = await ctx.getRecord<{ seeded: boolean }>(META_COLLECTION, SEEDED_KEY);
+    return Boolean(marker?.seeded);
+  });
+  if (alreadySeeded) return;
+
+  if (orgId !== DEMO_ORG_ID) {
+    await db.withOrg(orgId, async (ctx) => {
+      const existing = await ctx.getRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY);
+      if (!existing) {
+        await ctx.putRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY, {
+          invoiceSeq: 5001,
+          estimateSeq: 2201,
+          nudgeSeq: 1001,
+        });
+      }
+      await ctx.putRecord(META_COLLECTION, SEEDED_KEY, { seeded: true });
+    });
+    return;
+  }
+
+  const { records, counters } = createDemoSeedRecords();
+  const noForwardOpts: ApprovalPlatformOptions = {
+    platformUrl: "",
+    platformApiKey: "",
+    receiptOptions: { platformUrl: "", platformApiKey: "" },
+  };
+
+  await db.withOrg(orgId, async (ctx) => {
+    const marker = await ctx.getRecord<{ seeded: boolean }>(META_COLLECTION, SEEDED_KEY);
+    if (marker?.seeded) return;
+    for (const rec of records) {
+      await ctx.putRecord(RECORDS_COLLECTION, rec.id, rec);
+    }
+    await ctx.putRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY, counters);
+    await ctx.putRecord(META_COLLECTION, SEEDED_KEY, { seeded: true });
+  });
+
+  const existingApprovals = await listApprovalRequests(db, orgId, { limit: 10 });
+  if (existingApprovals.length === 0) {
+    const seedSpecs: Array<{
+      id: string;
+      invoiceId: string;
+      channel: NudgeChannel;
+      tone: NudgeTone;
+      actionType: string;
+      approve?: boolean;
+    }> = [
+      {
+        id: "NDG-903",
+        invoiceId: "INV-4821",
         channel: "email",
         tone: "escalation_60d",
-        amountCents: 2480000,
-        autonomousDispatchBlocked: true,
+        actionType: "payment_escalation",
       },
-    },
-    {
-      id: "REC-404",
-      hash: makeReceiptHash("REC-404|NDG-902|INV-4874|nudge_drafted"),
-      timestamp: "2026-12-09T13:12:00Z",
-      actor: "amos-ar-agent",
-      action: "nudge_drafted",
-      invoiceId: "INV-4874",
-      nudgeId: "NDG-902",
-      summary:
-        "Queued 30d payment-link SMS for Mesa Verde Dental Plaza ($18,450) awaiting owner approval.",
-      metadata: {
+      {
+        id: "NDG-902",
+        invoiceId: "INV-4874",
         channel: "sms",
         tone: "firm_30d",
-        amountCents: 1845000,
-        autonomousDispatchBlocked: true,
+        actionType: "send_sms_reminder",
       },
-    },
-    {
-      id: "REC-403",
-      hash: makeReceiptHash("REC-403|INV-4815|invoice_recovered"),
-      timestamp: "2026-12-06T11:10:00Z",
+      {
+        id: "NDG-901",
+        invoiceId: "INV-4912",
+        channel: "sms",
+        tone: "polite_15d",
+        actionType: "send_sms_reminder",
+      },
+      {
+        id: "NDG-884",
+        invoiceId: "INV-4802",
+        channel: "sms",
+        tone: "firm_30d",
+        actionType: "send_sms_reminder",
+        approve: true,
+      },
+      {
+        id: "NDG-879",
+        invoiceId: "INV-4815",
+        channel: "email",
+        tone: "polite_15d",
+        actionType: "send_email_reminder",
+        approve: true,
+      },
+    ];
+
+    for (const spec of seedSpecs) {
+      const rec = records.find((r) => r.id === spec.invoiceId)!;
+      const copy = buildNudgeCopy(rec, spec.tone, spec.channel);
+      const recipient = spec.channel === "sms" ? rec.contactPhone : rec.contactEmail;
+      await createApprovalRequest(
+        db,
+        {
+          id: spec.id,
+          orgId,
+          appSlug: APP_SLUG,
+          title: copy.subject,
+          summary: `${spec.tone.replace("_", " ")} ${spec.channel.toUpperCase()} nudge for ${rec.customerName} (${formatMoneyForMessage(rec.amountCents)}) awaiting owner approval.`,
+          actionType: spec.actionType,
+          requestedBy: "amos-ar-agent",
+          targetRef: rec.id,
+          guardrails: ["owner_approval_gate", "no_auto_external_dispatch"],
+          payload: {
+            invoiceId: rec.id,
+            customerName: rec.customerName,
+            contactName: rec.contactName,
+            recipient,
+            amountCents: rec.amountCents,
+            bucket: rec.bucket,
+            channel: spec.channel,
+            tone: spec.tone,
+            subject: copy.subject,
+            body: copy.body,
+            paymentLink: rec.paymentLink,
+            draftedBy: "amos-ar-agent",
+          } satisfies NudgeApprovalPayload,
+        },
+        noForwardOpts
+      );
+
+      if (spec.approve) {
+        await resolveApprovalRequest(
+          db,
+          spec.id,
+          "approved",
+          "Shop Owner",
+          "Owner verified customer balance and payment link.",
+          { orgId, ...noForwardOpts }
+        );
+      }
+    }
+  }
+
+  const seedReceipts = [
+    createOperationReceiptV2({
+      receiptId: "rcpt_seed_403",
+      orgId,
       actor: "stripe-qbo-sync",
-      action: "invoice_recovered",
-      invoiceId: "INV-4815",
-      summary:
+      operation: "invoice.recovered",
+      intent: {
+        summary: "Mark INV-4815 recovered ($12,550 via ACH transfer)",
+        scope_classification: "data_modifying",
+      },
+      guardrails: ["org_scoped_persistence"],
+      validation: [{ id: "payment_recorded", status: "passed", detail: "ach_7720SummitCold" }],
+      inputs: { invoiceId: "INV-4815", recoveryMethod: "ach_transfer" },
+      outputs: { status: "recovered", amountCents: 1255000 },
+      resultSummary:
         "Recovered $12,550 from Summit Cold Storage via ACH transfer (ach_7720SummitCold).",
       metadata: {
+        invoiceId: "INV-4815",
         amountCents: 1255000,
         recoveryMethod: "ach_transfer",
         paymentReference: "ach_7720SummitCold",
       },
-    },
-    {
-      id: "REC-402",
-      hash: makeReceiptHash("REC-402|INV-4802|invoice_recovered"),
-      timestamp: "2026-12-04T16:22:00Z",
+      createdAt: "2026-12-06T11:10:00Z",
+    }),
+    createOperationReceiptV2({
+      receiptId: "rcpt_seed_402",
+      orgId,
       actor: "stripe-qbo-sync",
-      action: "invoice_recovered",
-      invoiceId: "INV-4802",
-      summary:
+      operation: "invoice.recovered",
+      intent: {
+        summary: "Mark INV-4802 recovered ($15,900 via Stripe payment link)",
+        scope_classification: "data_modifying",
+      },
+      guardrails: ["org_scoped_persistence"],
+      validation: [{ id: "payment_recorded", status: "passed", detail: "pi_3Q8x92BeaconRoof" }],
+      inputs: { invoiceId: "INV-4802", recoveryMethod: "stripe_payment_link" },
+      outputs: { status: "recovered", amountCents: 1590000 },
+      resultSummary:
         "Recovered $15,900 from Beacon Ridge Townhomes via Stripe payment link (pi_3Q8x92BeaconRoof).",
       metadata: {
+        invoiceId: "INV-4802",
         amountCents: 1590000,
         recoveryMethod: "stripe_payment_link",
         paymentReference: "pi_3Q8x92BeaconRoof",
       },
-    },
-    {
-      id: "REC-401",
-      hash: makeReceiptHash("NDG-884|INV-4802|dispatched|2026-12-03T14:05:00Z"),
-      timestamp: "2026-12-03T14:05:00Z",
-      actor: "Shop Owner",
-      action: "nudge_approved_dispatched",
-      invoiceId: "INV-4802",
-      nudgeId: "NDG-884",
-      summary:
-        "Owner approved & dispatched 30d SMS nudge to Beacon Ridge Townhomes (+1-512-555-0115).",
-      metadata: {
-        channel: "sms",
-        tone: "firm_30d",
-        amountCents: 1590000,
-      },
-    },
+      createdAt: "2026-12-04T16:22:00Z",
+    }),
   ];
 
-  return {
-    records,
-    nudges,
-    receipts,
-    invoiceSeq: 4932,
-    estimateSeq: 2119,
-    nudgeSeq: 904,
-    receiptSeq: 406,
-  };
-}
-
-const globalForRecoveryStore = globalThis as typeof globalThis & {
-  __amosInvoiceRecoveryStore?: InternalStoreState;
-};
-
-function getState(): InternalStoreState {
-  if (!globalForRecoveryStore.__amosInvoiceRecoveryStore) {
-    globalForRecoveryStore.__amosInvoiceRecoveryStore = createSeedState();
+  for (const rcpt of seedReceipts) {
+    await persistAndEmitReceipt(db, rcpt, { platformUrl: "", platformApiKey: "" });
   }
-  return globalForRecoveryStore.__amosInvoiceRecoveryStore;
 }
 
-export function resetRecoveryStore(): void {
-  globalForRecoveryStore.__amosInvoiceRecoveryStore = createSeedState();
+async function allocateSeq(
+  orgId: string,
+  field: keyof OrgCounters
+): Promise<number> {
+  const db = getDb();
+  return db.withOrg(orgId, async (ctx) => {
+    const counters =
+      (await ctx.getRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY)) ?? {
+        invoiceSeq: 5001,
+        estimateSeq: 2201,
+        nudgeSeq: 1001,
+      };
+    const val = counters[field];
+    counters[field] = val + 1;
+    await ctx.putRecord(META_COLLECTION, COUNTERS_KEY, counters);
+    return val;
+  });
 }
 
-function appendReceipt(
-  state: InternalStoreState,
-  input: {
-    actor: string;
-    action: ReceiptAction;
-    invoiceId: string;
-    nudgeId?: string;
-    summary: string;
-    metadata: Record<string, string | number | boolean>;
-  }
-): AuditReceipt {
-  const timestamp = new Date().toISOString();
-  const id = `REC-${state.receiptSeq++}`;
-  const hash = makeReceiptHash(
-    JSON.stringify({
-      id,
-      timestamp,
-      actor: input.actor,
-      action: input.action,
-      invoiceId: input.invoiceId,
-      nudgeId: input.nudgeId ?? "",
-      metadata: input.metadata,
-    })
+async function listOrgRecords(orgId: string): Promise<RecoveryRecord[]> {
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+  const rows = await db.withOrg(orgId, (ctx) =>
+    ctx.listRecords<RecoveryRecord>(RECORDS_COLLECTION, { limit: 500 })
   );
-  const receipt: AuditReceipt = {
-    id,
-    hash,
-    timestamp,
-    actor: input.actor,
-    action: input.action,
-    invoiceId: input.invoiceId,
-    nudgeId: input.nudgeId,
-    summary: input.summary,
-    metadata: input.metadata,
-  };
-  state.receipts.unshift(receipt);
-  return receipt;
+  rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return rows;
 }
 
-export function listInvoices(filters?: {
-  bucket?: AgingBucket | "all";
-  status?: RecordStatus | "active" | "all";
-  trade?: TradeType | "all";
-  search?: string;
-}): RecoveryRecord[] {
-  const state = getState();
+export async function listInvoices(
+  orgId = DEMO_ORG_ID,
+  filters?: {
+    bucket?: AgingBucket | "all";
+    status?: RecordStatus | "active" | "all";
+    trade?: TradeType | "all";
+    search?: string;
+  }
+): Promise<RecoveryRecord[]> {
+  const records = await listOrgRecords(orgId);
   const q = filters?.search?.trim().toLowerCase() ?? "";
 
-  return state.records.filter((rec) => {
+  return records.filter((rec) => {
     if (filters?.bucket && filters.bucket !== "all" && rec.bucket !== filters.bucket) {
       return false;
     }
@@ -687,8 +788,11 @@ export function listInvoices(filters?: {
   });
 }
 
-export function getRecoveryMetrics(): RecoveryMetrics {
-  const state = getState();
+function computeRecoveryMetrics(
+  records: RecoveryRecord[],
+  nudges: RecoveryNudge[],
+  receiptsCount: number
+): RecoveryMetrics {
   const buckets: Record<AgingBucket, { count: number; amountCents: number }> = {
     "15d": { count: 0, amountCents: 0 },
     "30d": { count: 0, amountCents: 0 },
@@ -703,7 +807,7 @@ export function getRecoveryMetrics(): RecoveryMetrics {
   let staleEstimateCount = 0;
   let recoveredCount = 0;
 
-  for (const rec of state.records) {
+  for (const rec of records) {
     if (rec.status === "recovered") {
       recoveredThisMonthCents += rec.amountCents;
       recoveredCount += 1;
@@ -720,12 +824,10 @@ export function getRecoveryMetrics(): RecoveryMetrics {
     }
   }
 
-  const pendingApprovalsCount = state.nudges.filter(
+  const pendingApprovalsCount = nudges.filter(
     (n) => n.status === "pending_approval"
   ).length;
-  const dispatchedCount = state.nudges.filter(
-    (n) => n.status === "dispatched"
-  ).length;
+  const dispatchedCount = nudges.filter((n) => n.status === "dispatched").length;
 
   const totalWorked = totalOverdueCents + recoveredThisMonthCents;
   const recoveryRatePct =
@@ -733,9 +835,7 @@ export function getRecoveryMetrics(): RecoveryMetrics {
       ? Math.round((recoveredThisMonthCents / totalWorked) * 1000) / 10
       : 0;
   const starterRoiMultiple =
-    recoveredThisMonthCents > 0
-      ? Math.round(recoveredThisMonthCents / 9900)
-      : 0;
+    recoveredThisMonthCents > 0 ? Math.round(recoveredThisMonthCents / 9900) : 0;
 
   return {
     totalOverdueCents,
@@ -746,29 +846,63 @@ export function getRecoveryMetrics(): RecoveryMetrics {
     staleEstimateCount,
     recoveredCount,
     dispatchedCount,
-    receiptsCount: state.receipts.length,
+    receiptsCount,
     recoveryRatePct,
     starterRoiMultiple,
     buckets,
   };
 }
 
-export function getStoreSnapshot(filters?: {
-  bucket?: AgingBucket | "all";
-  status?: RecordStatus | "active" | "all";
-  trade?: TradeType | "all";
-  search?: string;
-}): StoreSnapshot {
-  const state = getState();
+export async function getRecoveryMetrics(
+  orgId = DEMO_ORG_ID
+): Promise<RecoveryMetrics> {
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+  const [records, rawApprovals, rawReceipts] = await Promise.all([
+    listOrgRecords(orgId),
+    listApprovalRequests(db, orgId, { limit: 200 }),
+    listReceipts(db, orgId, { limit: 200 }),
+  ]);
+  const nudges = rawApprovals.map(toRecoveryNudge);
+  return computeRecoveryMetrics(records, nudges, rawReceipts.length);
+}
+
+export async function getStoreSnapshot(
+  orgId = DEMO_ORG_ID,
+  filters?: {
+    bucket?: AgingBucket | "all";
+    status?: RecordStatus | "active" | "all";
+    trade?: TradeType | "all";
+    search?: string;
+  }
+): Promise<StoreSnapshot> {
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  const [allRecords, filteredRecords, rawApprovals, rawReceipts] =
+    await Promise.all([
+      listOrgRecords(orgId),
+      listInvoices(orgId, filters),
+      listApprovalRequests(db, orgId, { limit: 200 }),
+      listReceipts(db, orgId, { limit: 100 }),
+    ]);
+
+  const nudges = rawApprovals.map(toRecoveryNudge);
+  const receipts = rawReceipts.map(toAuditReceipt);
+
   return {
-    metrics: getRecoveryMetrics(),
-    invoices: listInvoices(filters),
-    nudges: [...state.nudges],
-    receipts: [...state.receipts],
+    orgId,
+    storageMode: db.storageMode,
+    metrics: computeRecoveryMetrics(allRecords, nudges, receipts.length),
+    invoices: filteredRecords,
+    nudges,
+    receipts,
   };
 }
 
 export interface AddInvoiceInput {
+  orgId?: string;
+  tenantId?: string;
   customerName: string;
   contactName: string;
   contactEmail: string;
@@ -782,20 +916,25 @@ export interface AddInvoiceInput {
   actor?: string;
 }
 
-export function addInvoice(input: AddInvoiceInput): {
+export async function addInvoice(input: AddInvoiceInput): Promise<{
   record: RecoveryRecord;
   receipt: AuditReceipt;
-} {
-  const state = getState();
+  operationReceipt: OperationReceiptV2;
+}> {
+  const orgId = input.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
   const recordType: RecordType =
     input.recordType ?? (input.bucket === "stale_estimate" ? "estimate" : "invoice");
   const bucket = deriveBucket(recordType, input.daysAging, input.bucket);
-  const id =
-    recordType === "estimate"
-      ? `EST-${state.estimateSeq++}`
-      : `INV-${state.invoiceSeq++}`;
-
+  const seq = await allocateSeq(
+    orgId,
+    recordType === "estimate" ? "estimateSeq" : "invoiceSeq"
+  );
+  const id = recordType === "estimate" ? `EST-${seq}` : `INV-${seq}`;
   const now = new Date().toISOString();
+
   const record: RecoveryRecord = {
     id,
     recordType,
@@ -814,38 +953,82 @@ export function addInvoice(input: AddInvoiceInput): {
     createdAt: now,
   };
 
-  state.records.unshift(record);
+  await db.withOrg(orgId, (ctx) => ctx.putRecord(RECORDS_COLLECTION, record.id, record));
 
-  const receipt = appendReceipt(state, {
-    actor: input.actor ?? "Shop Owner",
-    action: "invoice_created",
-    invoiceId: record.id,
-    summary: `Added ${recordType === "estimate" ? "stale estimate" : "overdue invoice"} ${record.id} for ${record.customerName} (${formatMoneyForMessage(record.amountCents)}, ${record.bucket}).`,
+  const actor = input.actor?.trim() || "Shop Owner";
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId: input.tenantId ?? orgId,
+    actor,
+    operation: "invoice.created",
+    intent: {
+      summary: `Add ${recordType} ${record.id} for ${record.customerName} (${formatMoneyForMessage(record.amountCents)})`,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["org_scoped_persistence"],
+    validation: [
+      {
+        id: "record_persisted",
+        status: "passed",
+        detail: `Persisted ${record.id} in ${db.storageMode}`,
+      },
+    ],
+    inputs: {
+      customerName: record.customerName,
+      trade: record.trade,
+      amountCents: record.amountCents,
+      daysAging: record.daysAging,
+    },
+    outputs: {
+      invoiceId: record.id,
+      bucket: record.bucket,
+      status: record.status,
+    },
+    resultSummary: `Added ${recordType === "estimate" ? "stale estimate" : "overdue invoice"} ${record.id} for ${record.customerName} (${formatMoneyForMessage(record.amountCents)}, ${record.bucket}).`,
     metadata: {
+      invoiceId: record.id,
       recordType: record.recordType,
       bucket: record.bucket,
       trade: record.trade,
       amountCents: record.amountCents,
     },
+    createdAt: now,
   });
 
-  return { record, receipt };
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  return {
+    record,
+    receipt: toAuditReceipt(operationReceipt),
+    operationReceipt,
+  };
 }
 
 export interface DraftNudgeInput {
+  orgId?: string;
+  tenantId?: string;
   invoiceId: string;
   channel?: NudgeChannel;
   tone?: NudgeTone;
   customNote?: string;
   actor?: string;
+  approvalOptions?: ApprovalPlatformOptions;
 }
 
-export function draftRecoveryNudge(input: DraftNudgeInput): {
+export async function draftRecoveryNudge(input: DraftNudgeInput): Promise<{
   nudge: RecoveryNudge;
+  approvalRecord: ApprovalRequestRecord;
   receipt: AuditReceipt;
-} {
-  const state = getState();
-  const record = state.records.find((r) => r.id === input.invoiceId);
+  operationReceipt: OperationReceiptV2;
+  forwarded: boolean;
+}> {
+  const orgId = input.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  const record = await db.withOrg(orgId, (ctx) =>
+    ctx.getRecord<RecoveryRecord>(RECORDS_COLLECTION, input.invoiceId)
+  );
   if (!record) {
     throw new Error(`Invoice or estimate "${input.invoiceId}" not found.`);
   }
@@ -856,14 +1039,22 @@ export function draftRecoveryNudge(input: DraftNudgeInput): {
   const channel: NudgeChannel = input.channel ?? defaultChannelForRecord(record);
   const tone: NudgeTone = input.tone ?? defaultToneForBucket(record.bucket);
   const { subject, body } = buildNudgeCopy(record, tone, channel, input.customNote);
-  const now = new Date().toISOString();
+  const seq = await allocateSeq(orgId, "nudgeSeq");
+  const nudgeId = `NDG-${seq}`;
+  const draftedBy = input.actor?.trim() || "amos-ar-agent";
+  const recipient = channel === "sms" ? record.contactPhone : record.contactEmail;
+  const actionType =
+    tone === "escalation_60d"
+      ? "payment_escalation"
+      : channel === "email"
+        ? "send_email_reminder"
+        : "send_sms_reminder";
 
-  const nudge: RecoveryNudge = {
-    id: `NDG-${state.nudgeSeq++}`,
+  const payload: NudgeApprovalPayload = {
     invoiceId: record.id,
     customerName: record.customerName,
     contactName: record.contactName,
-    recipient: channel === "sms" ? record.contactPhone : record.contactEmail,
+    recipient,
     amountCents: record.amountCents,
     bucket: record.bucket,
     channel,
@@ -871,114 +1062,257 @@ export function draftRecoveryNudge(input: DraftNudgeInput): {
     subject,
     body,
     paymentLink: record.paymentLink,
-    status: "pending_approval",
-    draftedBy: input.actor ?? "amos-ar-agent",
-    createdAt: now,
-    updatedAt: now,
+    draftedBy,
   };
 
-  state.nudges.unshift(nudge);
-
-  const receipt = appendReceipt(state, {
-    actor: nudge.draftedBy,
-    action: "nudge_drafted",
-    invoiceId: record.id,
-    nudgeId: nudge.id,
-    summary: `Drafted ${tone.replace("_", " ")} ${channel.toUpperCase()} nudge for ${record.customerName} (${formatMoneyForMessage(record.amountCents)}) — held for owner approval.`,
-    metadata: {
-      channel,
-      tone,
-      bucket: record.bucket,
-      amountCents: record.amountCents,
-      autonomousDispatchBlocked: true,
+  const created = await createApprovalRequest(
+    db,
+    {
+      id: nudgeId,
+      orgId,
+      tenantId: input.tenantId ?? orgId,
+      appSlug: APP_SLUG,
+      title: subject,
+      summary: `Drafted ${tone.replace("_", " ")} ${channel.toUpperCase()} nudge for ${record.customerName} (${formatMoneyForMessage(record.amountCents)}) — held for owner approval.`,
+      actionType,
+      scopeClassification: "data_modifying",
+      requestedBy: draftedBy,
+      targetRef: record.id,
+      guardrails: ["owner_approval_gate", "no_auto_external_dispatch"],
+      payload: payload as unknown as Record<string, unknown>,
     },
-  });
+    input.approvalOptions
+  );
 
-  return { nudge, receipt };
+  return {
+    nudge: toRecoveryNudge(created.approval),
+    approvalRecord: created.approval,
+    receipt: {
+      ...toAuditReceipt(created.receipt),
+      action: "nudge_drafted",
+      invoiceId: record.id,
+      nudgeId: created.approval.id,
+      summary: `Drafted ${tone.replace("_", " ")} ${channel.toUpperCase()} nudge for ${record.customerName} (${formatMoneyForMessage(record.amountCents)}) — held for owner approval.`,
+      metadata: {
+        channel,
+        tone,
+        bucket: record.bucket,
+        amountCents: record.amountCents,
+        autonomousDispatchBlocked: true,
+      },
+    },
+    operationReceipt: created.receipt,
+    forwarded: created.forwarded,
+  };
 }
 
-export function editRecoveryNudge(input: {
+async function updatePendingApprovalPayload(
+  orgId: string,
+  approval: ApprovalRequestRecord,
+  updatedPayload: NudgeApprovalPayload
+): Promise<ApprovalRequestRecord> {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const payloadDigest = `sha256:${sha256Canonical(updatedPayload)}`;
+  const updatedRecord: ApprovalRequestRecord = {
+    ...approval,
+    title: updatedPayload.subject,
+    payload: updatedPayload as unknown as Record<string, unknown>,
+    payload_digest: payloadDigest,
+    updated_at: now,
+  };
+
+  await db.withOrg(orgId, async (ctx) => {
+    if (ctx.storageMode === "postgres") {
+      await ctx.query(
+        `UPDATE amos_approval_queue
+         SET title = $1, payload = $2::jsonb, payload_digest = $3, updated_at = $4
+         WHERE id = $5 AND org_id = $6 AND status = 'pending'`,
+        [
+          updatedRecord.title,
+          JSON.stringify(updatedRecord.payload),
+          updatedRecord.payload_digest,
+          updatedRecord.updated_at,
+          updatedRecord.id,
+          orgId,
+        ]
+      );
+    } else {
+      await ctx.putRecord("amos_approval_queue", updatedRecord.id, updatedRecord);
+    }
+  });
+
+  return updatedRecord;
+}
+
+export async function editRecoveryNudge(input: {
+  orgId?: string;
+  tenantId?: string;
   nudgeId: string;
   subject?: string;
   body?: string;
   channel?: NudgeChannel;
   actor?: string;
-}): { nudge: RecoveryNudge; receipt: AuditReceipt } {
-  const state = getState();
-  const nudge = state.nudges.find((n) => n.id === input.nudgeId);
-  if (!nudge) {
+}): Promise<{
+  nudge: RecoveryNudge;
+  receipt: AuditReceipt;
+  operationReceipt: OperationReceiptV2;
+}> {
+  const orgId = input.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  const existing = await getApprovalRequest(db, orgId, input.nudgeId);
+  if (!existing) {
     throw new Error(`Nudge "${input.nudgeId}" not found.`);
   }
-  if (nudge.status !== "pending_approval") {
-    throw new Error(`Nudge "${nudge.id}" is ${nudge.status} and cannot be edited.`);
+  if (existing.status !== "pending") {
+    throw new Error(`Nudge "${existing.id}" is ${existing.status} and cannot be edited.`);
   }
 
-  const record = state.records.find((r) => r.id === nudge.invoiceId);
-  if (input.channel && record) {
-    nudge.channel = input.channel;
-    nudge.recipient =
-      input.channel === "sms" ? record.contactPhone : record.contactEmail;
-  }
-  if (typeof input.subject === "string" && input.subject.trim()) {
-    nudge.subject = input.subject.trim();
-  }
-  if (typeof input.body === "string" && input.body.trim()) {
-    nudge.body = input.body.trim();
-  }
-  nudge.updatedAt = new Date().toISOString();
+  const currentPayload = existing.payload as unknown as NudgeApprovalPayload;
+  const record = await db.withOrg(orgId, (ctx) =>
+    ctx.getRecord<RecoveryRecord>(RECORDS_COLLECTION, currentPayload.invoiceId)
+  );
 
-  const receipt = appendReceipt(state, {
-    actor: input.actor ?? "Shop Owner",
-    action: "nudge_edited",
-    invoiceId: nudge.invoiceId,
-    nudgeId: nudge.id,
-    summary: `Owner edited ${nudge.channel.toUpperCase()} draft ${nudge.id} for ${nudge.customerName} prior to dispatch.`,
+  const nextChannel = input.channel ?? currentPayload.channel;
+  const nextRecipient =
+    input.channel && record
+      ? input.channel === "sms"
+        ? record.contactPhone
+        : record.contactEmail
+      : currentPayload.recipient;
+
+  const updatedPayload: NudgeApprovalPayload = {
+    ...currentPayload,
+    channel: nextChannel,
+    recipient: nextRecipient,
+    subject:
+      typeof input.subject === "string" && input.subject.trim()
+        ? input.subject.trim()
+        : currentPayload.subject,
+    body:
+      typeof input.body === "string" && input.body.trim()
+        ? input.body.trim()
+        : currentPayload.body,
+  };
+
+  const updatedApproval = await updatePendingApprovalPayload(
+    orgId,
+    existing,
+    updatedPayload
+  );
+
+  const actor = input.actor?.trim() || "Shop Owner";
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId: input.tenantId ?? orgId,
+    actor,
+    operation: "nudge.edited",
+    intent: {
+      summary: `Owner edited ${updatedPayload.channel.toUpperCase()} draft ${existing.id} for ${updatedPayload.customerName}`,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["owner_approval_gate", "payload_integrity_updated"],
+    validation: [
+      {
+        id: "draft_updated",
+        status: "passed",
+        detail: `Updated pending approval ${existing.id}`,
+      },
+    ],
+    inputs: { nudgeId: existing.id, channel: updatedPayload.channel },
+    outputs: { payloadDigest: updatedApproval.payload_digest },
+    resultSummary: `Owner edited ${updatedPayload.channel.toUpperCase()} draft ${existing.id} for ${updatedPayload.customerName} prior to dispatch.`,
     metadata: {
-      channel: nudge.channel,
-      tone: nudge.tone,
+      invoiceId: updatedPayload.invoiceId,
+      nudgeId: existing.id,
+      channel: updatedPayload.channel,
+      tone: updatedPayload.tone,
     },
   });
 
-  return { nudge, receipt };
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  return {
+    nudge: toRecoveryNudge(updatedApproval),
+    receipt: toAuditReceipt(operationReceipt),
+    operationReceipt,
+  };
 }
 
-export function approveAndDispatchNudge(input: {
+export async function approveAndDispatchNudge(input: {
+  orgId?: string;
   nudgeId: string;
   approver?: string;
+  rationale?: string;
   editedSubject?: string;
   editedBody?: string;
-}): { nudge: RecoveryNudge; receipt: AuditReceipt } {
-  const state = getState();
-  const nudge = state.nudges.find((n) => n.id === input.nudgeId);
-  if (!nudge) {
+  approvalOptions?: ApprovalPlatformOptions;
+}): Promise<{
+  nudge: RecoveryNudge;
+  approvalRecord: ApprovalRequestRecord;
+  receipt: AuditReceipt;
+  operationReceipt: OperationReceiptV2;
+  feedbackSignal: ApprovalFeedbackSignal;
+  forwarded: boolean;
+}> {
+  const orgId = input.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  let existing = await getApprovalRequest(db, orgId, input.nudgeId);
+  if (!existing) {
     throw new Error(`Nudge "${input.nudgeId}" not found.`);
   }
-  if (nudge.status !== "pending_approval") {
-    throw new Error(`Nudge "${nudge.id}" is already ${nudge.status}.`);
+  if (existing.status !== "pending") {
+    throw new Error(`Nudge "${existing.id}" is already ${existing.status}.`);
   }
 
-  if (typeof input.editedSubject === "string" && input.editedSubject.trim()) {
-    nudge.subject = input.editedSubject.trim();
-  }
-  if (typeof input.editedBody === "string" && input.editedBody.trim()) {
-    nudge.body = input.editedBody.trim();
+  const currentPayload = existing.payload as unknown as NudgeApprovalPayload;
+  if (
+    (typeof input.editedSubject === "string" && input.editedSubject.trim()) ||
+    (typeof input.editedBody === "string" && input.editedBody.trim())
+  ) {
+    existing = await updatePendingApprovalPayload(orgId, existing, {
+      ...currentPayload,
+      subject:
+        typeof input.editedSubject === "string" && input.editedSubject.trim()
+          ? input.editedSubject.trim()
+          : currentPayload.subject,
+      body:
+        typeof input.editedBody === "string" && input.editedBody.trim()
+          ? input.editedBody.trim()
+          : currentPayload.body,
+    });
   }
 
-  const now = new Date().toISOString();
   const approver = input.approver?.trim() || "Shop Owner";
-  nudge.status = "dispatched";
-  nudge.reviewedBy = approver;
-  nudge.reviewedAt = now;
-  nudge.dispatchedAt = now;
-  nudge.updatedAt = now;
+  const rationale =
+    input.rationale?.trim() || "Owner reviewed copy, amount, and payment link for dispatch.";
 
-  const record = state.records.find((r) => r.id === nudge.invoiceId);
-  if (record) {
-    record.lastNudgedAt = now;
-  }
+  const resolved = await resolveApprovalRequest(
+    db,
+    existing.id,
+    "approved",
+    approver,
+    rationale,
+    { orgId, ...(input.approvalOptions ?? {}) }
+  );
 
-  const receipt = appendReceipt(state, {
-    actor: approver,
+  const nudge = toRecoveryNudge(resolved.approval);
+  const now = resolved.approval.decision_at ?? new Date().toISOString();
+
+  await db.withOrg(orgId, async (ctx) => {
+    const rec = await ctx.getRecord<RecoveryRecord>(RECORDS_COLLECTION, nudge.invoiceId);
+    if (rec) {
+      rec.lastNudgedAt = now;
+      await ctx.putRecord(RECORDS_COLLECTION, rec.id, rec);
+    }
+  });
+
+  const auditReceipt: AuditReceipt = {
+    ...toAuditReceipt(resolved.receipt),
     action: "nudge_approved_dispatched",
     invoiceId: nudge.invoiceId,
     nudgeId: nudge.id,
@@ -990,37 +1324,52 @@ export function approveAndDispatchNudge(input: {
       amountCents: nudge.amountCents,
       deliveryProvider: nudge.channel === "sms" ? "amos-sms-gateway" : "aws-ses",
     },
-  });
+  };
+  nudge.receiptHash = auditReceipt.hash;
 
-  nudge.receiptHash = receipt.hash;
-  return { nudge, receipt };
+  return {
+    nudge,
+    approvalRecord: resolved.approval,
+    receipt: auditReceipt,
+    operationReceipt: resolved.receipt,
+    feedbackSignal: resolved.feedbackSignal,
+    forwarded: resolved.forwarded,
+  };
 }
 
-export function rejectRecoveryNudge(input: {
+export async function rejectRecoveryNudge(input: {
+  orgId?: string;
   nudgeId: string;
   reason?: string;
   approver?: string;
-}): { nudge: RecoveryNudge; receipt: AuditReceipt } {
-  const state = getState();
-  const nudge = state.nudges.find((n) => n.id === input.nudgeId);
-  if (!nudge) {
-    throw new Error(`Nudge "${input.nudgeId}" not found.`);
-  }
-  if (nudge.status !== "pending_approval") {
-    throw new Error(`Nudge "${nudge.id}" is already ${nudge.status}.`);
-  }
+  approvalOptions?: ApprovalPlatformOptions;
+}): Promise<{
+  nudge: RecoveryNudge;
+  approvalRecord: ApprovalRequestRecord;
+  receipt: AuditReceipt;
+  operationReceipt: OperationReceiptV2;
+  feedbackSignal: ApprovalFeedbackSignal;
+  forwarded: boolean;
+}> {
+  const orgId = input.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
 
-  const now = new Date().toISOString();
   const approver = input.approver?.trim() || "Shop Owner";
   const reason = input.reason?.trim() || "Held by owner";
-  nudge.status = "rejected";
-  nudge.reviewedBy = approver;
-  nudge.reviewedAt = now;
-  nudge.updatedAt = now;
-  nudge.rejectionReason = reason;
 
-  const receipt = appendReceipt(state, {
-    actor: approver,
+  const resolved = await resolveApprovalRequest(
+    db,
+    input.nudgeId,
+    "denied",
+    approver,
+    reason,
+    { orgId, ...(input.approvalOptions ?? {}) }
+  );
+
+  const nudge = toRecoveryNudge(resolved.approval);
+  const auditReceipt: AuditReceipt = {
+    ...toAuditReceipt(resolved.receipt),
     action: "nudge_rejected",
     invoiceId: nudge.invoiceId,
     nudgeId: nudge.id,
@@ -1029,20 +1378,40 @@ export function rejectRecoveryNudge(input: {
       channel: nudge.channel,
       reason,
     },
-  });
+  };
+  nudge.receiptHash = auditReceipt.hash;
 
-  nudge.receiptHash = receipt.hash;
-  return { nudge, receipt };
+  return {
+    nudge,
+    approvalRecord: resolved.approval,
+    receipt: auditReceipt,
+    operationReceipt: resolved.receipt,
+    feedbackSignal: resolved.feedbackSignal,
+    forwarded: resolved.forwarded,
+  };
 }
 
-export function markInvoiceRecovered(input: {
+export async function markInvoiceRecovered(input: {
+  orgId?: string;
+  tenantId?: string;
   invoiceId: string;
   recoveryMethod?: RecoveryMethod;
   paymentReference?: string;
   actor?: string;
-}): { record: RecoveryRecord; receipt: AuditReceipt; supersededNudges: number } {
-  const state = getState();
-  const record = state.records.find((r) => r.id === input.invoiceId);
+  approvalOptions?: ApprovalPlatformOptions;
+}): Promise<{
+  record: RecoveryRecord;
+  receipt: AuditReceipt;
+  operationReceipt: OperationReceiptV2;
+  supersededNudges: number;
+}> {
+  const orgId = input.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  const record = await db.withOrg(orgId, (ctx) =>
+    ctx.getRecord<RecoveryRecord>(RECORDS_COLLECTION, input.invoiceId)
+  );
   if (!record) {
     throw new Error(`Invoice or estimate "${input.invoiceId}" not found.`);
   }
@@ -1057,34 +1426,79 @@ export function markInvoiceRecovered(input: {
   const ref =
     input.paymentReference?.trim() ||
     `pay_${record.id.replace(/[^a-zA-Z0-9]/g, "")}_${Date.now().toString(36)}`;
+  const actor = input.actor?.trim() || "Shop Owner";
 
   record.status = "recovered";
   record.recoveredAt = now;
   record.recoveryMethod = method;
   record.paymentReference = ref;
 
+  await db.withOrg(orgId, (ctx) => ctx.putRecord(RECORDS_COLLECTION, record.id, record));
+
+  // Automatically close any pending approval nudges for this invoice so Portfolio Inbox never dispatches stale reminders
+  const pendingApprovals = await listApprovalRequests(db, orgId, {
+    status: "pending",
+    limit: 200,
+  });
   let supersededNudges = 0;
-  for (const nudge of state.nudges) {
-    if (nudge.invoiceId === record.id && nudge.status === "pending_approval") {
-      nudge.status = "superseded";
-      nudge.updatedAt = now;
-      nudge.rejectionReason = "Automatically closed after payment recovery";
+  for (const appr of pendingApprovals) {
+    if (appr.target_ref === record.id) {
+      await resolveApprovalRequest(
+        db,
+        appr.id,
+        "denied",
+        actor,
+        "Automatically closed after payment recovery",
+        { orgId, ...(input.approvalOptions ?? {}) }
+      );
       supersededNudges += 1;
     }
   }
 
-  const receipt = appendReceipt(state, {
-    actor: input.actor ?? "Shop Owner",
-    action: "invoice_recovered",
-    invoiceId: record.id,
-    summary: `Marked ${record.id} (${record.customerName}) recovered for ${formatMoneyForMessage(record.amountCents)} via ${method.replace(/_/g, " ")} (${ref}).`,
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId: input.tenantId ?? orgId,
+    actor,
+    operation: "invoice.recovered",
+    intent: {
+      summary: `Mark ${record.id} (${record.customerName}) recovered for ${formatMoneyForMessage(record.amountCents)}`,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["org_scoped_persistence", "auto_supersede_pending_nudges"],
+    validation: [
+      {
+        id: "recovery_recorded",
+        status: "passed",
+        detail: `method=${method}; ref=${ref}; supersededNudges=${supersededNudges}`,
+      },
+    ],
+    inputs: {
+      invoiceId: record.id,
+      recoveryMethod: method,
+      paymentReference: ref,
+    },
+    outputs: {
+      status: "recovered",
+      amountCents: record.amountCents,
+      supersededNudges,
+    },
+    resultSummary: `Marked ${record.id} (${record.customerName}) recovered for ${formatMoneyForMessage(record.amountCents)} via ${method.replace(/_/g, " ")} (${ref}).`,
     metadata: {
+      invoiceId: record.id,
       amountCents: record.amountCents,
       recoveryMethod: method,
       paymentReference: ref,
       supersededNudges,
     },
+    createdAt: now,
   });
 
-  return { record, receipt, supersededNudges };
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  return {
+    record,
+    receipt: toAuditReceipt(operationReceipt),
+    operationReceipt,
+    supersededNudges,
+  };
 }

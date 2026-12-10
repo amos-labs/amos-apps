@@ -1,4 +1,17 @@
-import { buildMatterRetainerUrl } from "./config.ts";
+import {
+  createApprovalRequest,
+  createOperationReceiptV2,
+  listApprovalRequests,
+  listReceipts,
+  persistAndEmitReceipt,
+  resolveApprovalRequest,
+  type ApprovalFeedbackSignal,
+  type ApprovalPlatformOptions,
+  type ApprovalRequestRecord,
+  type OperationReceiptV2,
+} from "@amos/app-sdk";
+import { APP_SLUG, buildMatterRetainerUrl } from "./config.ts";
+import { DEMO_ORG_ID, ensureAppSchema, getDb } from "./amos.ts";
 
 export type IntakeStage =
   | "new"
@@ -68,13 +81,19 @@ export interface IntakeRecord {
   updatedAt: string;
 }
 
+export type LawApprovalActionType =
+  | "engagement_letter"
+  | "retainer_followup"
+  | "weekly_digest"
+  | "conflict_override";
+
 export interface ApprovalItem {
   id: string;
   intakeId: string;
   matterNumber: string;
   clientName: string;
   clientEmail: string;
-  actionType: "engagement_letter" | "retainer_followup" | "weekly_digest";
+  actionType: LawApprovalActionType;
   subject: string;
   draftBody: string;
   retainerAmountCents: number;
@@ -86,10 +105,15 @@ export interface ApprovalItem {
   reviewedAt?: string;
   rejectionReason?: string;
   receiptId?: string;
+  platformInboxId?: string | null;
+  payloadDigest?: string;
 }
 
 export interface OperationReceipt {
   id: string;
+  receiptHash?: string;
+  receiptVersion?: "2";
+  derivedVerdict?: "verified" | "failed";
   timestamp: string;
   action: string;
   actor: string;
@@ -142,15 +166,29 @@ interface ConflictRegistryEntry {
   notes: string;
 }
 
-interface LawIntakeStoreState {
-  intakes: IntakeRecord[];
-  approvals: ApprovalItem[];
-  receipts: OperationReceipt[];
+interface OrgCounters {
   nextMatterSeq: number;
-  nextReceiptSeq: number;
   nextApprovalSeq: number;
   nextCheckSeq: number;
 }
+
+interface LawApprovalPayload {
+  intakeId: string;
+  matterNumber: string;
+  clientName: string;
+  clientEmail: string;
+  actionType: LawApprovalActionType;
+  subject: string;
+  draftBody: string;
+  retainerAmountCents: number;
+  stripeRetainerUrl: string;
+  draftedBy: string;
+}
+
+const INTAKES_COLLECTION = "law_intakes";
+const META_COLLECTION = "law_meta";
+const COUNTERS_KEY = "counters";
+const SEEDED_KEY = "seeded";
 
 const CONFLICT_REGISTRY: ConflictRegistryEntry[] = [
   {
@@ -225,7 +263,10 @@ const ATTORNEY_BY_AREA: Record<PracticeArea, string> = {
   "Intellectual Property": "Julian Brooks, Esq. (Corporate Partner)",
 };
 
-function createSeedState(): LawIntakeStoreState {
+function createDemoSeedData(): {
+  intakes: IntakeRecord[];
+  counters: OrgCounters;
+} {
   const intakes: IntakeRecord[] = [
     {
       id: "int-101",
@@ -284,7 +325,7 @@ function createSeedState(): LawIntakeStoreState {
               "Firm previously advised Vanguard Clinical Staffing on a 2024 handbook audit (closed Oct 2024). Requires partner screening and written informed consent waiver under ABA Model Rule 1.9 before representation.",
           },
         ],
-        receiptId: "RCPT-2026-0087",
+        receiptId: "rcpt_seed_0087",
       },
       stripeRetainerUrl: buildMatterRetainerUrl("MAT-2026-0102", 1000000),
       createdAt: "2026-12-08T16:45:00Z",
@@ -315,7 +356,7 @@ function createSeedState(): LawIntakeStoreState {
         opposingPartyChecked: "None (Non-adversarial Estate Matter)",
         databaseSizeChecked: 418,
         matches: [],
-        receiptId: "RCPT-2026-0088",
+        receiptId: "rcpt_seed_0088",
       },
       stripeRetainerUrl: buildMatterRetainerUrl("MAT-2026-0103", 420000),
       createdAt: "2026-12-08T11:30:00Z",
@@ -347,7 +388,7 @@ function createSeedState(): LawIntakeStoreState {
         opposingPartyChecked: "None (Transactional Financing)",
         databaseSizeChecked: 418,
         matches: [],
-        receiptId: "RCPT-2026-0085",
+        receiptId: "rcpt_seed_0085",
       },
       stripeRetainerUrl: buildMatterRetainerUrl("MAT-2026-0104", 600000),
       createdAt: "2026-12-07T13:00:00Z",
@@ -401,7 +442,7 @@ function createSeedState(): LawIntakeStoreState {
         opposingPartyChecked: "Oakridge Pavilion Holdings",
         databaseSizeChecked: 418,
         matches: [],
-        receiptId: "RCPT-2026-0082",
+        receiptId: "rcpt_seed_0082",
       },
       stripeRetainerUrl: buildMatterRetainerUrl("MAT-2026-0106", 850000),
       createdAt: "2026-12-05T09:00:00Z",
@@ -409,19 +450,183 @@ function createSeedState(): LawIntakeStoreState {
     },
   ];
 
-  const approvals: ApprovalItem[] = [
-    {
-      id: "apr-301",
-      intakeId: "int-103",
-      matterNumber: "MAT-2026-0103",
-      clientName: "Margaret & Thomas Callahan",
-      clientEmail: "mcallahan@callahanfamily.org",
-      actionType: "engagement_letter",
-      subject:
-        "Engagement Agreement & Retainer Link — Revocable Living Trust & Estate Plan (MAT-2026-0103)",
-      draftBody: `Dear Margaret and Thomas,
+  return {
+    intakes,
+    counters: {
+      nextMatterSeq: 107,
+      nextApprovalSeq: 303,
+      nextCheckSeq: 43,
+    },
+  };
+}
 
-Thank you for speaking with Vanguard & Sterling LLP regarding your family estate plan and LLC succession documents. Our conflict-of-interest review (Receipt RCPT-2026-0088) is complete and cleared.
+function toApprovalItem(record: ApprovalRequestRecord): ApprovalItem {
+  const payload = (record.payload ?? {}) as Partial<LawApprovalPayload>;
+  const status: ApprovalItem["status"] =
+    record.status === "approved"
+      ? "approved_sent"
+      : record.status === "denied" || record.status === "cancelled" || record.status === "expired"
+        ? "rejected"
+        : "pending_approval";
+
+  const actionType: LawApprovalActionType =
+    payload.actionType === "retainer_followup" ||
+    payload.actionType === "weekly_digest" ||
+    payload.actionType === "conflict_override"
+      ? payload.actionType
+      : record.action_type === "retainer_followup" ||
+          record.action_type === "weekly_digest" ||
+          record.action_type === "conflict_override"
+        ? record.action_type
+        : "engagement_letter";
+
+  return {
+    id: record.id,
+    intakeId: payload.intakeId ?? record.target_ref ?? "unknown",
+    matterNumber: payload.matterNumber ?? record.target_ref ?? "MAT-UNKNOWN",
+    clientName: payload.clientName ?? "Client",
+    clientEmail: payload.clientEmail ?? "",
+    actionType,
+    subject: payload.subject ?? record.title,
+    draftBody: payload.draftBody ?? record.summary,
+    retainerAmountCents:
+      typeof payload.retainerAmountCents === "number" ? payload.retainerAmountCents : 0,
+    stripeRetainerUrl: payload.stripeRetainerUrl ?? "",
+    status,
+    draftedBy: payload.draftedBy ?? record.requested_by,
+    draftedAt: record.created_at,
+    reviewedBy: record.decision_actor ?? undefined,
+    reviewedAt: record.decision_at ?? undefined,
+    rejectionReason: status === "rejected" ? record.decision_rationale ?? undefined : undefined,
+    receiptId: record.receipt_id ?? undefined,
+    platformInboxId: record.platform_inbox_id,
+    payloadDigest: record.payload_digest,
+  };
+}
+
+export function toDisplayReceipt(receipt: OperationReceiptV2): OperationReceipt {
+  const meta = (receipt.metadata ?? {}) as Record<string, unknown>;
+  const actorTypeRaw = meta.actorType;
+  const actorType: OperationReceipt["actorType"] =
+    actorTypeRaw === "human_partner" ||
+    actorTypeRaw === "ai_agent" ||
+    actorTypeRaw === "client_portal" ||
+    actorTypeRaw === "mcp_client"
+      ? actorTypeRaw
+      : receipt.operation.startsWith("mcp.")
+        ? "mcp_client"
+        : receipt.operation.startsWith("approval.")
+          ? "human_partner"
+          : "ai_agent";
+
+  const gateRaw = meta.governanceGate;
+  const governanceGate: OperationReceipt["governanceGate"] =
+    gateRaw === "partner_approved" ||
+    gateRaw === "conflict_verified" ||
+    gateRaw === "auto_logged"
+      ? gateRaw
+      : receipt.operation === "approval.approved" || receipt.operation === "approval.denied"
+        ? "partner_approved"
+        : receipt.operation.includes("conflict")
+          ? "conflict_verified"
+          : "auto_logged";
+
+  return {
+    id: receipt.receipt_id,
+    receiptHash: receipt.receipt_hash,
+    receiptVersion: receipt.receipt_version,
+    derivedVerdict: receipt.derived_verdict,
+    timestamp: receipt.created_at,
+    action: receipt.operation,
+    actor: receipt.actor,
+    actorType,
+    targetId:
+      typeof meta.targetId === "string"
+        ? meta.targetId
+        : typeof meta.target_ref === "string"
+          ? meta.target_ref
+          : receipt.receipt_id,
+    targetLabel:
+      typeof meta.targetLabel === "string" ? meta.targetLabel : receipt.intent.summary,
+    summary: receipt.result_summary ?? receipt.intent.summary,
+    governanceGate,
+    metadata: meta,
+  };
+}
+
+async function ensureOrgInitialized(orgId: string): Promise<void> {
+  await ensureAppSchema();
+  const db = getDb();
+
+  const alreadySeeded = await db.withOrg(orgId, async (ctx) => {
+    const marker = await ctx.getRecord<{ seeded: boolean }>(META_COLLECTION, SEEDED_KEY);
+    return Boolean(marker?.seeded);
+  });
+
+  if (alreadySeeded) return;
+
+  if (orgId !== DEMO_ORG_ID) {
+    await db.withOrg(orgId, async (ctx) => {
+      const existingCounters = await ctx.getRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY);
+      if (!existingCounters) {
+        await ctx.putRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY, {
+          nextMatterSeq: 101,
+          nextApprovalSeq: 301,
+          nextCheckSeq: 1,
+        });
+      }
+      await ctx.putRecord(META_COLLECTION, SEEDED_KEY, { seeded: true });
+    });
+    return;
+  }
+
+  // Seed rich demo dataset for the explicit sandbox preview org (without external platform forwarding).
+  const { intakes, counters } = createDemoSeedData();
+  const noForwardOpts: ApprovalPlatformOptions = {
+    platformUrl: "",
+    platformApiKey: "",
+    receiptOptions: { platformUrl: "", platformApiKey: "" },
+  };
+
+  await db.withOrg(orgId, async (ctx) => {
+    const marker = await ctx.getRecord<{ seeded: boolean }>(META_COLLECTION, SEEDED_KEY);
+    if (marker?.seeded) return;
+    for (const intake of intakes) {
+      await ctx.putRecord(INTAKES_COLLECTION, intake.id, intake);
+    }
+    await ctx.putRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY, counters);
+    await ctx.putRecord(META_COLLECTION, SEEDED_KEY, { seeded: true });
+  });
+
+  // Seed canonical approvals in amos_approval_queue
+  const existingApprovals = await listApprovalRequests(db, orgId, { limit: 10 });
+  if (existingApprovals.length === 0) {
+    const callahanUrl = buildMatterRetainerUrl("MAT-2026-0103", 420000);
+    await createApprovalRequest(
+      db,
+      {
+        id: "apr-301",
+        orgId,
+        appSlug: APP_SLUG,
+        title:
+          "Engagement Agreement & Retainer Link — Revocable Living Trust & Estate Plan (MAT-2026-0103)",
+        summary:
+          "Draft engagement letter & $4,200 Stripe retainer link for Margaret & Thomas Callahan awaiting partner sign-off.",
+        actionType: "engagement_letter",
+        requestedBy: "AMOS Engagement Drafting Agent",
+        targetRef: "int-103",
+        guardrails: ["partner_approval_gate", "no_auto_external_dispatch"],
+        payload: {
+          intakeId: "int-103",
+          matterNumber: "MAT-2026-0103",
+          clientName: "Margaret & Thomas Callahan",
+          clientEmail: "mcallahan@callahanfamily.org",
+          actionType: "engagement_letter",
+          subject:
+            "Engagement Agreement & Retainer Link — Revocable Living Trust & Estate Plan (MAT-2026-0103)",
+          draftBody: `Dear Margaret and Thomas,
+
+Thank you for speaking with Vanguard & Sterling LLP regarding your family estate plan and LLC succession documents. Our conflict-of-interest review (Receipt rcpt_seed_0088) is complete and cleared.
 
 Scope of Representation:
 • Revocable Living Trust & Pour-Over Wills
@@ -432,175 +637,231 @@ Fee & Trust Retainer Structure:
 An initial fixed-scope retainer of $4,200.00 is payable into our client trust account upon execution of the attached engagement agreement.
 
 Secure Stripe Retainer Link:
-${buildMatterRetainerUrl("MAT-2026-0103", 420000)}
+${callahanUrl}
 
 Please note that no attorney-client relationship is formed until the engagement letter is signed and the retainer is received.
 
 Warm regards,
 Claire Holloway, Esq.
 Vanguard & Sterling LLP`,
-      retainerAmountCents: 420000,
-      stripeRetainerUrl: buildMatterRetainerUrl("MAT-2026-0103", 420000),
-      status: "pending_approval",
-      draftedBy: "AMOS Engagement Drafting Agent",
-      draftedAt: "2026-12-09T09:15:00Z",
-    },
-    {
-      id: "apr-302",
-      intakeId: "int-104",
-      matterNumber: "MAT-2026-0104",
-      clientName: "Marcus Chen",
-      clientEmail: "marcus@aetherrobotics.ai",
-      actionType: "retainer_followup",
-      subject:
-        "Friendly Follow-Up: Retainer Link for Delaware C-Corp Conversion & SAFE Financing (MAT-2026-0104)",
-      draftBody: `Hi Marcus,
+          retainerAmountCents: 420000,
+          stripeRetainerUrl: callahanUrl,
+          draftedBy: "AMOS Engagement Drafting Agent",
+        } satisfies LawApprovalPayload,
+      },
+      noForwardOpts
+    );
+
+    const chenUrl = buildMatterRetainerUrl("MAT-2026-0104", 600000);
+    await createApprovalRequest(
+      db,
+      {
+        id: "apr-302",
+        orgId,
+        appSlug: APP_SLUG,
+        title:
+          "Friendly Follow-Up: Retainer Link for Delaware C-Corp Conversion & SAFE Financing (MAT-2026-0104)",
+        summary:
+          "Draft retainer follow-up & $6,000 Stripe retainer link for Marcus Chen (Aether Robotics Labs Inc.).",
+        actionType: "retainer_followup",
+        requestedBy: "AMOS Retainer Follow-Up Agent",
+        targetRef: "int-104",
+        guardrails: ["partner_approval_gate", "no_auto_external_dispatch"],
+        payload: {
+          intakeId: "int-104",
+          matterNumber: "MAT-2026-0104",
+          clientName: "Marcus Chen",
+          clientEmail: "marcus@aetherrobotics.ai",
+          actionType: "retainer_followup",
+          subject:
+            "Friendly Follow-Up: Retainer Link for Delaware C-Corp Conversion & SAFE Financing (MAT-2026-0104)",
+          draftBody: `Hi Marcus,
 
 Checking in on the engagement letter we sent over for Aether Robotics Labs Inc.'s Delaware C-Corp conversion and seed SAFE documentation. To keep your 83(b) election window and Q4 investor close on schedule, please complete your $6,000.00 initial retainer using the secure link below:
 
-${buildMatterRetainerUrl("MAT-2026-0104", 600000)}
+${chenUrl}
 
 Once received, Julian Brooks's corporate team will circulate the initial conversion checklist within 24 hours.
 
 Best regards,
 Julian Brooks, Esq.
 Vanguard & Sterling LLP`,
-      retainerAmountCents: 600000,
-      stripeRetainerUrl: buildMatterRetainerUrl("MAT-2026-0104", 600000),
-      status: "pending_approval",
-      draftedBy: "AMOS Retainer Follow-Up Agent",
-      draftedAt: "2026-12-09T13:40:00Z",
-    },
-    {
-      id: "apr-300",
-      intakeId: "int-106",
-      matterNumber: "MAT-2026-0106",
-      clientName: "Dr. Rachel Okafor",
-      clientEmail: "rokafor@baysidemedical.org",
-      actionType: "engagement_letter",
-      subject:
-        "Engagement Letter & Trust Retainer Link — Medical Office Build-Out Delay Claim (MAT-2026-0106)",
-      draftBody:
-        "Formal engagement letter and $8,500 IOLTA trust retainer checkout link for Bayside Medical Partners PLLC vs. Oakridge Pavilion Holdings.",
-      retainerAmountCents: 850000,
-      stripeRetainerUrl: buildMatterRetainerUrl("MAT-2026-0106", 850000),
-      status: "approved_sent",
-      draftedBy: "AMOS Engagement Drafting Agent",
-      draftedAt: "2026-12-05T11:00:00Z",
-      reviewedBy: "Elena Vance, Esq.",
-      reviewedAt: "2026-12-05T11:22:00Z",
-      receiptId: "RCPT-2026-0083",
-    },
-  ];
+          retainerAmountCents: 600000,
+          stripeRetainerUrl: chenUrl,
+          draftedBy: "AMOS Retainer Follow-Up Agent",
+        } satisfies LawApprovalPayload,
+      },
+      noForwardOpts
+    );
 
-  const receipts: OperationReceipt[] = [
-    {
-      id: "RCPT-2026-0089",
-      timestamp: "2026-12-09T14:20:00Z",
-      action: "intake.created",
-      actor: "Public Intake Portal",
-      actorType: "client_portal",
-      targetId: "int-101",
-      targetLabel: "MAT-2026-0101 · Harborview Artisanal Roasters LLC",
-      summary:
-        "New urgent Real Estate & Leasing intake submitted via /intake portal; queued for mandatory Bar conflict check.",
-      governanceGate: "auto_logged",
-    },
-    {
-      id: "RCPT-2026-0088",
-      timestamp: "2026-12-08T20:05:00Z",
-      action: "conflict_check.completed",
-      actor: "Claire Holloway, Esq.",
-      actorType: "human_partner",
-      targetId: "int-103",
-      targetLabel: "MAT-2026-0103 · Margaret & Thomas Callahan",
-      summary:
-        "Conflict screening completed across 418 firm records — 0 matches found (CLEAR).",
-      governanceGate: "conflict_verified",
-    },
-    {
-      id: "RCPT-2026-0087",
-      timestamp: "2026-12-08T18:10:00Z",
-      action: "conflict_check.flagged",
-      actor: "AMOS Conflict Triage Agent",
-      actorType: "ai_agent",
-      targetId: "int-102",
-      targetLabel: "MAT-2026-0102 · Summit Biotech Inc.",
-      summary:
-        "Potential conflict flagged against former client Vanguard Clinical Staffing LLC (MAT-2024-0082). Engagement blocked pending partner review/waiver.",
-      governanceGate: "conflict_verified",
-    },
-    {
-      id: "RCPT-2026-0085",
-      timestamp: "2026-12-07T17:40:00Z",
-      action: "engagement_letter.approved_sent",
-      actor: "Julian Brooks, Esq.",
-      actorType: "human_partner",
-      targetId: "int-104",
-      targetLabel: "MAT-2026-0104 · Aether Robotics Labs Inc.",
-      summary:
-        "Partner approved & dispatched engagement letter + $6,000 Stripe retainer link to marcus@aetherrobotics.ai.",
-      governanceGate: "partner_approved",
-    },
-    {
-      id: "RCPT-2026-0083",
-      timestamp: "2026-12-05T11:22:00Z",
-      action: "engagement_letter.approved_sent",
-      actor: "Elena Vance, Esq.",
-      actorType: "human_partner",
-      targetId: "int-106",
-      targetLabel: "MAT-2026-0106 · Bayside Medical Partners PLLC",
-      summary:
-        "Partner approved & dispatched engagement letter + $8,500 Stripe retainer link; client subsequently retained.",
-      governanceGate: "partner_approved",
-    },
-  ];
+    const okaforUrl = buildMatterRetainerUrl("MAT-2026-0106", 850000);
+    await createApprovalRequest(
+      db,
+      {
+        id: "apr-300",
+        orgId,
+        appSlug: APP_SLUG,
+        title:
+          "Engagement Letter & Trust Retainer Link — Medical Office Build-Out Delay Claim (MAT-2026-0106)",
+        summary:
+          "Formal engagement letter and $8,500 IOLTA trust retainer checkout link for Bayside Medical Partners PLLC.",
+        actionType: "engagement_letter",
+        requestedBy: "AMOS Engagement Drafting Agent",
+        targetRef: "int-106",
+        guardrails: ["partner_approval_gate", "no_auto_external_dispatch"],
+        payload: {
+          intakeId: "int-106",
+          matterNumber: "MAT-2026-0106",
+          clientName: "Dr. Rachel Okafor",
+          clientEmail: "rokafor@baysidemedical.org",
+          actionType: "engagement_letter",
+          subject:
+            "Engagement Letter & Trust Retainer Link — Medical Office Build-Out Delay Claim (MAT-2026-0106)",
+          draftBody:
+            "Formal engagement letter and $8,500 IOLTA trust retainer checkout link for Bayside Medical Partners PLLC vs. Oakridge Pavilion Holdings.",
+          retainerAmountCents: 850000,
+          stripeRetainerUrl: okaforUrl,
+          draftedBy: "AMOS Engagement Drafting Agent",
+        } satisfies LawApprovalPayload,
+      },
+      noForwardOpts
+    );
 
-  return {
-    intakes,
-    approvals,
-    receipts,
-    nextMatterSeq: 107,
-    nextReceiptSeq: 90,
-    nextApprovalSeq: 303,
-    nextCheckSeq: 43,
-  };
-}
-
-const globalForStore = globalThis as unknown as {
-  __amosLawIntakeStore?: LawIntakeStoreState;
-};
-
-function getStore(): LawIntakeStoreState {
-  if (!globalForStore.__amosLawIntakeStore) {
-    globalForStore.__amosLawIntakeStore = createSeedState();
+    await resolveApprovalRequest(
+      db,
+      "apr-300",
+      "approved",
+      "Elena Vance, Esq.",
+      "Conflict cleared and trust retainer terms verified.",
+      { orgId, ...noForwardOpts }
+    );
   }
-  return globalForStore.__amosLawIntakeStore;
+
+  // Seed baseline canonical OperationReceipt v2 entries for demo history
+  const seedReceipts = [
+    createOperationReceiptV2({
+      receiptId: "rcpt_seed_0089",
+      orgId,
+      actor: "Public Intake Portal",
+      operation: "intake.created",
+      intent: {
+        summary: "MAT-2026-0101 · Harborview Artisanal Roasters LLC",
+        scope_classification: "data_modifying",
+      },
+      guardrails: ["conflict_screening_required", "postgres_force_rls"],
+      validation: [{ id: "intake_logged", status: "passed", detail: "int-101 persisted" }],
+      inputs: { intakeId: "int-101", matterNumber: "MAT-2026-0101" },
+      outputs: { stage: "new" },
+      resultSummary:
+        "New urgent Real Estate & Leasing intake submitted via /intake portal; queued for mandatory Bar conflict check.",
+      metadata: {
+        actorType: "client_portal",
+        targetId: "int-101",
+        targetLabel: "MAT-2026-0101 · Harborview Artisanal Roasters LLC",
+        governanceGate: "auto_logged",
+      },
+      createdAt: "2026-12-09T14:20:00Z",
+    }),
+    createOperationReceiptV2({
+      receiptId: "rcpt_seed_0088",
+      orgId,
+      actor: "Claire Holloway, Esq.",
+      operation: "conflict_check.completed",
+      intent: {
+        summary: "MAT-2026-0103 · Margaret & Thomas Callahan",
+        scope_classification: "data_modifying",
+      },
+      guardrails: ["bar_conflict_screening", "postgres_force_rls"],
+      validation: [{ id: "conflict_check_clear", status: "passed", detail: "0 matches" }],
+      inputs: { intakeId: "int-103", checkId: "CHK-2026-0042" },
+      outputs: { status: "clear", matchCount: 0 },
+      resultSummary:
+        "Conflict screening completed across 418 firm records — 0 matches found (CLEAR).",
+      metadata: {
+        actorType: "human_partner",
+        targetId: "int-103",
+        targetLabel: "MAT-2026-0103 · Margaret & Thomas Callahan",
+        governanceGate: "conflict_verified",
+      },
+      createdAt: "2026-12-08T20:05:00Z",
+    }),
+    createOperationReceiptV2({
+      receiptId: "rcpt_seed_0087",
+      orgId,
+      actor: "AMOS Conflict Triage Agent",
+      operation: "conflict_check.flagged",
+      intent: {
+        summary: "MAT-2026-0102 · Summit Biotech Inc.",
+        scope_classification: "data_modifying",
+      },
+      guardrails: ["bar_conflict_screening", "model_rule_1_9_hold"],
+      validation: [
+        {
+          id: "conflict_flagged",
+          status: "passed",
+          detail: "Flagged match against MAT-2024-0082",
+        },
+      ],
+      inputs: { intakeId: "int-102", opposingParty: "Vanguard Clinical Staffing LLC" },
+      outputs: { status: "potential_conflict", matchCount: 1 },
+      resultSummary:
+        "Potential conflict flagged against former client Vanguard Clinical Staffing LLC (MAT-2024-0082). Engagement blocked pending partner review/waiver.",
+      metadata: {
+        actorType: "ai_agent",
+        targetId: "int-102",
+        targetLabel: "MAT-2026-0102 · Summit Biotech Inc.",
+        governanceGate: "conflict_verified",
+      },
+      createdAt: "2026-12-08T18:10:00Z",
+    }),
+  ];
+
+  for (const rcpt of seedReceipts) {
+    await persistAndEmitReceipt(db, rcpt, { platformUrl: "", platformApiKey: "" });
+  }
 }
 
-export function resetStore(): void {
-  globalForStore.__amosLawIntakeStore = createSeedState();
+async function allocateSeq(
+  orgId: string,
+  field: keyof OrgCounters
+): Promise<number> {
+  const db = getDb();
+  return db.withOrg(orgId, async (ctx) => {
+    const counters =
+      (await ctx.getRecord<OrgCounters>(META_COLLECTION, COUNTERS_KEY)) ?? {
+        nextMatterSeq: 101,
+        nextApprovalSeq: 301,
+        nextCheckSeq: 1,
+      };
+    const val = counters[field];
+    counters[field] = val + 1;
+    await ctx.putRecord(META_COLLECTION, COUNTERS_KEY, counters);
+    return val;
+  });
 }
 
-function nextReceiptId(store: LawIntakeStoreState): string {
-  const seq = store.nextReceiptSeq++;
-  return `RCPT-2026-${String(seq).padStart(4, "0")}`;
+async function listOrgIntakes(orgId: string): Promise<IntakeRecord[]> {
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+  const rows = await db.withOrg(orgId, (ctx) =>
+    ctx.listRecords<IntakeRecord>(INTAKES_COLLECTION, { limit: 500 })
+  );
+  rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return rows;
 }
 
-function recordReceipt(
-  store: LawIntakeStoreState,
-  input: Omit<OperationReceipt, "id" | "timestamp">
-): OperationReceipt {
-  const receipt: OperationReceipt = {
-    id: nextReceiptId(store),
-    timestamp: new Date().toISOString(),
-    ...input,
-  };
-  store.receipts.unshift(receipt);
-  return receipt;
+async function findOrgIntake(
+  orgId: string,
+  idOrMatter: string
+): Promise<IntakeRecord | null> {
+  const intakes = await listOrgIntakes(orgId);
+  return intakes.find((i) => i.id === idOrMatter || i.matterNumber === idOrMatter) ?? null;
 }
 
-export function computeMetrics(store: LawIntakeStoreState = getStore()): FirmMetrics {
+export function computeMetrics(
+  intakes: IntakeRecord[],
+  approvals: ApprovalItem[]
+): FirmMetrics {
   const stageCounts: Record<IntakeStage, number> = {
     new: 0,
     conflict_check: 0,
@@ -614,7 +875,7 @@ export function computeMetrics(store: LawIntakeStoreState = getStore()): FirmMet
   let retainedValueCents = 0;
   let urgentCount = 0;
 
-  for (const item of store.intakes) {
+  for (const item of intakes) {
     stageCounts[item.stage] = (stageCounts[item.stage] || 0) + 1;
     if (item.stage !== "retained" && item.stage !== "declined") {
       pendingRetainersCents += item.estimatedRetainerCents;
@@ -634,7 +895,7 @@ export function computeMetrics(store: LawIntakeStoreState = getStore()): FirmMet
     }
   }
 
-  const awaitingPartnerApproval = store.approvals.filter(
+  const awaitingPartnerApproval = approvals.filter(
     (a) => a.status === "pending_approval"
   ).length;
 
@@ -654,10 +915,11 @@ export function computeMetrics(store: LawIntakeStoreState = getStore()): FirmMet
 }
 
 export function generateWeeklyDigest(
-  store: LawIntakeStoreState = getStore()
+  intakes: IntakeRecord[],
+  approvals: ApprovalItem[]
 ): WeeklyDigestSummary {
-  const metrics = computeMetrics(store);
-  const openIntakes = store.intakes.filter(
+  const metrics = computeMetrics(intakes, approvals);
+  const openIntakes = intakes.filter(
     (i) => i.stage !== "retained" && i.stage !== "declined"
   );
   const urgentMatters = openIntakes
@@ -710,14 +972,24 @@ export function generateWeeklyDigest(
   };
 }
 
-export function getDashboardSnapshot(filters?: {
-  stage?: string | null;
-  q?: string | null;
-  practiceArea?: string | null;
-}) {
-  const store = getStore();
-  let filtered = [...store.intakes];
+export async function getDashboardSnapshot(
+  orgId = DEMO_ORG_ID,
+  filters?: {
+    stage?: string | null;
+    q?: string | null;
+    practiceArea?: string | null;
+  }
+) {
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
 
+  const [allIntakes, rawApprovals, rawReceipts] = await Promise.all([
+    listOrgIntakes(orgId),
+    listApprovalRequests(db, orgId, { limit: 200 }),
+    listReceipts(db, orgId, { limit: 100 }),
+  ]);
+
+  let filtered = [...allIntakes];
   if (filters?.stage && filters.stage !== "all") {
     filtered = filtered.filter((i) => i.stage === filters.stage);
   }
@@ -737,17 +1009,25 @@ export function getDashboardSnapshot(filters?: {
     );
   }
 
+  const approvals = rawApprovals.map(toApprovalItem);
+  const receipts = rawReceipts.map(toDisplayReceipt);
+
   return {
+    orgId,
+    storageMode: db.storageMode,
     intakes: filtered,
-    allIntakesCount: store.intakes.length,
-    approvals: store.approvals,
-    receipts: store.receipts,
-    metrics: computeMetrics(store),
-    weeklyDigest: generateWeeklyDigest(store),
+    allIntakesCount: allIntakes.length,
+    approvals,
+    receipts,
+    metrics: computeMetrics(allIntakes, approvals),
+    weeklyDigest: generateWeeklyDigest(allIntakes, approvals),
   };
 }
 
 export interface CreateIntakeInput {
+  orgId?: string;
+  tenantId?: string;
+  actor?: string;
   clientName: string;
   clientEmail: string;
   clientPhone?: string;
@@ -761,12 +1041,16 @@ export interface CreateIntakeInput {
   source?: IntakeRecord["source"];
 }
 
-export function createIntake(input: CreateIntakeInput): {
+export async function createIntake(input: CreateIntakeInput): Promise<{
   intake: IntakeRecord;
   receipt: OperationReceipt;
-} {
-  const store = getStore();
-  const seq = store.nextMatterSeq++;
+  operationReceipt: OperationReceiptV2;
+}> {
+  const orgId = input.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  const seq = await allocateSeq(orgId, "nextMatterSeq");
   const matterNumber = `MAT-2026-${String(seq).padStart(4, "0")}`;
   const id = `int-${seq}`;
   const now = new Date().toISOString();
@@ -808,7 +1092,7 @@ export function createIntake(input: CreateIntakeInput): {
     updatedAt: now,
   };
 
-  store.intakes.unshift(intake);
+  await db.withOrg(orgId, (ctx) => ctx.putRecord(INTAKES_COLLECTION, intake.id, intake));
 
   const actorType: OperationReceipt["actorType"] =
     source === "mcp_agent"
@@ -817,40 +1101,84 @@ export function createIntake(input: CreateIntakeInput): {
         ? "client_portal"
         : "human_partner";
 
-  const receipt = recordReceipt(store, {
-    action: "intake.created",
-    actor:
-      source === "mcp_agent"
-        ? "AMOS MCP Client"
-        : source === "client_portal"
-          ? "Public Intake Portal"
-          : "Firm Intake Desk",
-    actorType,
-    targetId: intake.id,
-    targetLabel: `${intake.matterNumber} · ${intake.companyName || intake.clientName}`,
-    summary: `Created ${intake.urgency} ${intake.practiceArea} intake (${intake.matterNumber}) with opposing party "${intake.opposingParty}". Queued for conflict check.`,
-    governanceGate: "auto_logged",
-    metadata: {
+  const actor =
+    input.actor?.trim() ||
+    (source === "mcp_agent"
+      ? "AMOS MCP Client"
+      : source === "client_portal"
+        ? "Public Intake Portal"
+        : "Firm Intake Desk");
+
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId: input.tenantId ?? orgId,
+    actor,
+    operation: "intake.created",
+    intent: {
+      summary: `Create ${intake.urgency} ${intake.practiceArea} intake ${intake.matterNumber}`,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["org_scoped_persistence", "bar_conflict_screening_required"],
+    validation: [
+      {
+        id: "intake_persisted",
+        status: "passed",
+        detail: `Persisted ${intake.id} (${intake.matterNumber}) in ${db.storageMode}`,
+      },
+    ],
+    inputs: {
+      clientName: intake.clientName,
+      practiceArea: intake.practiceArea,
+      opposingParty: intake.opposingParty,
+      urgency: intake.urgency,
+    },
+    outputs: {
+      intakeId: intake.id,
       matterNumber: intake.matterNumber,
       estimatedRetainerCents: intake.estimatedRetainerCents,
     },
+    resultSummary: `Created ${intake.urgency} ${intake.practiceArea} intake (${intake.matterNumber}) with opposing party "${intake.opposingParty}". Queued for conflict check.`,
+    metadata: {
+      actorType,
+      targetId: intake.id,
+      targetLabel: `${intake.matterNumber} · ${intake.companyName || intake.clientName}`,
+      governanceGate: "auto_logged",
+      matterNumber: intake.matterNumber,
+      estimatedRetainerCents: intake.estimatedRetainerCents,
+    },
+    createdAt: now,
   });
 
-  return { intake, receipt };
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  return {
+    intake,
+    receipt: toDisplayReceipt(operationReceipt),
+    operationReceipt,
+  };
 }
 
-export function runConflictCheck(params: {
+export async function runConflictCheck(params: {
+  orgId?: string;
+  tenantId?: string;
   intakeId: string;
   checkedBy?: string;
   actorType?: OperationReceipt["actorType"];
   opposingPartyOverride?: string;
-}): {
+  approvalOptions?: ApprovalPlatformOptions;
+}): Promise<{
   intake: IntakeRecord;
   conflictCheck: ConflictCheckResult;
+  conflictOverrideApproval?: ApprovalItem;
   receipt: OperationReceipt;
-} {
-  const store = getStore();
-  const intake = store.intakes.find(
+  operationReceipt: OperationReceiptV2;
+}> {
+  const orgId = params.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  const allIntakes = await listOrgIntakes(orgId);
+  const intake = allIntakes.find(
     (i) => i.id === params.intakeId || i.matterNumber === params.intakeId
   );
   if (!intake) {
@@ -878,17 +1206,20 @@ export function runConflictCheck(params: {
     }
   }
 
-  // Also check against existing firm clients on the board (excluding this intake itself)
+  // Also check against existing firm clients in this org's board
   const oppLower = intake.opposingParty.toLowerCase();
   if (
     oppLower.length >= 4 &&
     !oppLower.startsWith("none") &&
     !oppLower.includes("not disclosed")
   ) {
-    for (const other of store.intakes) {
+    for (const other of allIntakes) {
       if (other.id === intake.id) continue;
       const otherEntity = (other.companyName || other.clientName).toLowerCase();
-      if (otherEntity.length >= 4 && (oppLower.includes(otherEntity) || otherEntity.includes(oppLower))) {
+      if (
+        otherEntity.length >= 4 &&
+        (oppLower.includes(otherEntity) || otherEntity.includes(oppLower))
+      ) {
         matches.push({
           matchedEntity: other.companyName || other.clientName,
           matchType: "existing_client",
@@ -901,33 +1232,61 @@ export function runConflictCheck(params: {
   }
 
   const status: ConflictStatus = matches.length > 0 ? "potential_conflict" : "clear";
-  const checkSeq = store.nextCheckSeq++;
+  const checkSeq = await allocateSeq(orgId, "nextCheckSeq");
   const checkId = `CHK-2026-${String(checkSeq).padStart(4, "0")}`;
   const runBy = params.checkedBy?.trim() || "David Sterling, Esq.";
-  const databaseSizeChecked = 412 + store.intakes.length;
+  const databaseSizeChecked = 412 + allIntakes.length;
+  const now = new Date().toISOString();
 
-  const receipt = recordReceipt(store, {
-    action: status === "clear" ? "conflict_check.completed" : "conflict_check.flagged",
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId: params.tenantId ?? orgId,
     actor: runBy,
-    actorType: params.actorType ?? "human_partner",
-    targetId: intake.id,
-    targetLabel: `${intake.matterNumber} · ${intake.companyName || intake.clientName}`,
-    summary:
+    operation: status === "clear" ? "conflict_check.completed" : "conflict_check.flagged",
+    intent: {
+      summary: `Conflict check ${checkId} for ${intake.matterNumber} against "${intake.opposingParty}"`,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["bar_conflict_screening", "model_rule_1_9_enforcement"],
+    validation: [
+      {
+        id: "conflict_registry_screened",
+        status: "passed",
+        detail: `Screened ${databaseSizeChecked} records; status=${status}; matches=${matches.length}`,
+      },
+    ],
+    inputs: {
+      intakeId: intake.id,
+      matterNumber: intake.matterNumber,
+      opposingParty: intake.opposingParty,
+    },
+    outputs: {
+      checkId,
+      status,
+      matchCount: matches.length,
+    },
+    resultSummary:
       status === "clear"
         ? `Conflict check ${checkId} screened ${databaseSizeChecked} records against "${intake.opposingParty}" — 0 conflicts (CLEAR).`
         : `Conflict check ${checkId} flagged ${matches.length} potential conflict(s) against "${intake.opposingParty}". Partner review/waiver required.`,
-    governanceGate: "conflict_verified",
     metadata: {
+      actorType: params.actorType ?? "human_partner",
+      targetId: intake.id,
+      targetLabel: `${intake.matterNumber} · ${intake.companyName || intake.clientName}`,
+      governanceGate: "conflict_verified",
       checkId,
       status,
       matchCount: matches.length,
       opposingParty: intake.opposingParty,
     },
+    createdAt: now,
   });
+
+  await persistAndEmitReceipt(db, operationReceipt);
 
   const conflictCheck: ConflictCheckResult = {
     checkId,
-    runAt: receipt.timestamp,
+    runAt: now,
     runBy,
     status,
     clientChecked: intake.companyName
@@ -936,133 +1295,333 @@ export function runConflictCheck(params: {
     opposingPartyChecked: intake.opposingParty,
     databaseSizeChecked,
     matches,
-    receiptId: receipt.id,
+    receiptId: operationReceipt.receipt_id,
   };
 
   intake.conflictCheck = conflictCheck;
   if (intake.stage === "new") {
     intake.stage = "conflict_check";
   }
-  intake.updatedAt = receipt.timestamp;
+  intake.updatedAt = now;
 
-  return { intake, conflictCheck, receipt };
+  await db.withOrg(orgId, (ctx) => ctx.putRecord(INTAKES_COLLECTION, intake.id, intake));
+
+  let conflictOverrideApproval: ApprovalItem | undefined;
+  if (status === "potential_conflict") {
+    const seq = await allocateSeq(orgId, "nextApprovalSeq");
+    const overrideId = `apr-${seq}`;
+    const subject = `Conflict Waiver / Override Required — ${intake.matterTitle} (${intake.matterNumber})`;
+    const matchLines = matches
+      .map(
+        (m) =>
+          `• [${m.severity.toUpperCase()}] ${m.matchedEntity} (${m.matchType}, Ref ${m.matterRef}): ${m.notes}`
+      )
+      .join("\n");
+    const draftBody = `Conflict Check ${checkId} flagged ${matches.length} potential conflict(s) for ${intake.clientName} (${intake.matterNumber}) opposing ${intake.opposingParty}.\n\nMatched Entities:\n${matchLines}\n\nApprove this item only after obtaining informed written consent waiver under ABA Model Rule 1.7 / 1.9.`;
+
+    const created = await createApprovalRequest(
+      db,
+      {
+        id: overrideId,
+        orgId,
+        tenantId: params.tenantId ?? orgId,
+        appSlug: APP_SLUG,
+        title: subject,
+        summary: `Partner conflict override required for ${intake.matterNumber} (${matches.length} match(es) against ${intake.opposingParty}).`,
+        actionType: "conflict_override",
+        scopeClassification: "data_modifying",
+        requestedBy: runBy,
+        targetRef: intake.id,
+        guardrails: ["model_rule_1_9_waiver", "partner_approval_gate"],
+        payload: {
+          intakeId: intake.id,
+          matterNumber: intake.matterNumber,
+          clientName: intake.clientName,
+          clientEmail: intake.clientEmail,
+          actionType: "conflict_override",
+          subject,
+          draftBody,
+          retainerAmountCents: intake.estimatedRetainerCents,
+          stripeRetainerUrl: intake.stripeRetainerUrl,
+          draftedBy: runBy,
+        } satisfies LawApprovalPayload,
+      },
+      params.approvalOptions
+    );
+    conflictOverrideApproval = toApprovalItem(created.approval);
+  }
+
+  return {
+    intake,
+    conflictCheck,
+    conflictOverrideApproval,
+    receipt: toDisplayReceipt(operationReceipt),
+    operationReceipt,
+  };
 }
 
-export function clearConflictWithWaiver(params: {
+export async function clearConflictWithWaiver(params: {
+  orgId?: string;
+  tenantId?: string;
   intakeId: string;
   partnerName: string;
   waiverNotes: string;
-}): { intake: IntakeRecord; receipt: OperationReceipt } {
-  const store = getStore();
-  const intake = store.intakes.find(
-    (i) => i.id === params.intakeId || i.matterNumber === params.intakeId
-  );
+  approvalOptions?: ApprovalPlatformOptions;
+}): Promise<{
+  intake: IntakeRecord;
+  receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
+  approval?: ApprovalRequestRecord;
+  feedbackSignal?: ApprovalFeedbackSignal;
+}> {
+  const orgId = params.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  const intake = await findOrgIntake(orgId, params.intakeId);
   if (!intake || !intake.conflictCheck) {
     throw new Error(`Conflict check not found for intake: ${params.intakeId}`);
   }
 
+  const partnerName = params.partnerName.trim() || "David Sterling, Esq.";
+  const waiverNotes =
+    params.waiverNotes.trim() || "Informed written waiver obtained per Model Rule 1.9.";
   const now = new Date().toISOString();
+
+  // Route conflict override through canonical AMOS approval ledger
+  const pendingApprovals = await listApprovalRequests(db, orgId, {
+    status: "pending",
+    limit: 100,
+  });
+  let overrideApproval = pendingApprovals.find(
+    (a) => a.action_type === "conflict_override" && a.target_ref === intake.id
+  );
+
+  if (!overrideApproval) {
+    const seq = await allocateSeq(orgId, "nextApprovalSeq");
+    const created = await createApprovalRequest(
+      db,
+      {
+        id: `apr-${seq}`,
+        orgId,
+        tenantId: params.tenantId ?? orgId,
+        appSlug: APP_SLUG,
+        title: `Conflict Waiver Override — ${intake.matterTitle} (${intake.matterNumber})`,
+        summary: `Partner conflict override for ${intake.matterNumber} (${intake.opposingParty}).`,
+        actionType: "conflict_override",
+        requestedBy: partnerName,
+        targetRef: intake.id,
+        guardrails: ["model_rule_1_9_waiver", "partner_approval_gate"],
+        payload: {
+          intakeId: intake.id,
+          matterNumber: intake.matterNumber,
+          clientName: intake.clientName,
+          clientEmail: intake.clientEmail,
+          actionType: "conflict_override",
+          subject: `Conflict Waiver Override — ${intake.matterTitle} (${intake.matterNumber})`,
+          draftBody: waiverNotes,
+          retainerAmountCents: intake.estimatedRetainerCents,
+          stripeRetainerUrl: intake.stripeRetainerUrl,
+          draftedBy: partnerName,
+        } satisfies LawApprovalPayload,
+      },
+      params.approvalOptions
+    );
+    overrideApproval = created.approval;
+  }
+
+  const resolved = await resolveApprovalRequest(
+    db,
+    overrideApproval.id,
+    "approved",
+    partnerName,
+    waiverNotes,
+    { orgId, ...(params.approvalOptions ?? {}) }
+  );
+
   intake.conflictCheck = {
     ...intake.conflictCheck,
     status: "cleared_with_waiver",
-    waiverNotes: params.waiverNotes.trim() || "Informed written waiver obtained per Model Rule 1.9.",
-    waiverApprovedBy: params.partnerName.trim() || "David Sterling, Esq.",
+    waiverNotes,
+    waiverApprovedBy: partnerName,
     waiverApprovedAt: now,
+    receiptId: resolved.receipt.receipt_id,
   };
   intake.updatedAt = now;
 
-  const receipt = recordReceipt(store, {
+  await db.withOrg(orgId, (ctx) => ctx.putRecord(INTAKES_COLLECTION, intake.id, intake));
+
+  const displayReceipt: OperationReceipt = {
+    ...toDisplayReceipt(resolved.receipt),
     action: "conflict_check.waiver_cleared",
-    actor: intake.conflictCheck.waiverApprovedBy ?? "Partner",
+    actor: partnerName,
     actorType: "human_partner",
     targetId: intake.id,
     targetLabel: `${intake.matterNumber} · ${intake.companyName || intake.clientName}`,
-    summary: `Partner recorded conflict waiver clearance: ${intake.conflictCheck.waiverNotes}`,
+    summary: `Partner recorded conflict waiver clearance: ${waiverNotes}`,
     governanceGate: "partner_approved",
-  });
+  };
 
-  return { intake, receipt };
+  return {
+    intake,
+    receipt: displayReceipt,
+    operationReceipt: resolved.receipt,
+    approval: resolved.approval,
+    feedbackSignal: resolved.feedbackSignal,
+  };
 }
 
-export function transitionIntakeStage(params: {
+export async function transitionIntakeStage(params: {
+  orgId?: string;
+  tenantId?: string;
   intakeId: string;
   stage: IntakeStage;
   actor?: string;
-}): { intake: IntakeRecord; receipt: OperationReceipt } {
-  const store = getStore();
-  const intake = store.intakes.find(
-    (i) => i.id === params.intakeId || i.matterNumber === params.intakeId
-  );
+}): Promise<{
+  intake: IntakeRecord;
+  receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
+}> {
+  const orgId = params.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
+
+  const intake = await findOrgIntake(orgId, params.intakeId);
   if (!intake) {
     throw new Error(`Intake not found: ${params.intakeId}`);
   }
 
   const prevStage = intake.stage;
+  const now = new Date().toISOString();
+  const actor = params.actor?.trim() || "David Sterling, Esq.";
   intake.stage = params.stage;
-  intake.updatedAt = new Date().toISOString();
+  intake.updatedAt = now;
 
-  const receipt = recordReceipt(store, {
-    action: "intake.stage_changed",
-    actor: params.actor?.trim() || "David Sterling, Esq.",
-    actorType: "human_partner",
-    targetId: intake.id,
-    targetLabel: `${intake.matterNumber} · ${intake.companyName || intake.clientName}`,
-    summary: `Moved matter ${intake.matterNumber} from "${prevStage}" to "${params.stage}".`,
-    governanceGate: "auto_logged",
-    metadata: { from: prevStage, to: params.stage },
+  await db.withOrg(orgId, (ctx) => ctx.putRecord(INTAKES_COLLECTION, intake.id, intake));
+
+  const operationReceipt = createOperationReceiptV2({
+    orgId,
+    tenantId: params.tenantId ?? orgId,
+    actor,
+    operation: "intake.stage_changed",
+    intent: {
+      summary: `Move matter ${intake.matterNumber} from ${prevStage} to ${params.stage}`,
+      scope_classification: "data_modifying",
+    },
+    guardrails: ["org_scoped_persistence"],
+    validation: [
+      {
+        id: "stage_updated",
+        status: "passed",
+        detail: `${prevStage} -> ${params.stage}`,
+      },
+    ],
+    inputs: { intakeId: intake.id, from: prevStage, to: params.stage },
+    outputs: { intakeId: intake.id, stage: params.stage },
+    resultSummary: `Moved matter ${intake.matterNumber} from "${prevStage}" to "${params.stage}".`,
+    metadata: {
+      actorType: "human_partner",
+      targetId: intake.id,
+      targetLabel: `${intake.matterNumber} · ${intake.companyName || intake.clientName}`,
+      governanceGate: "auto_logged",
+      from: prevStage,
+      to: params.stage,
+    },
+    createdAt: now,
   });
 
-  return { intake, receipt };
+  await persistAndEmitReceipt(db, operationReceipt);
+
+  return {
+    intake,
+    receipt: toDisplayReceipt(operationReceipt),
+    operationReceipt,
+  };
 }
 
-export function queueEngagementLetter(params: {
+export async function queueEngagementLetter(params: {
+  orgId?: string;
+  tenantId?: string;
   intakeId: string;
   actionType?: "engagement_letter" | "retainer_followup" | "weekly_digest";
   retainerAmountCents?: number;
   customNotes?: string;
   draftedBy?: string;
   actorType?: OperationReceipt["actorType"];
-}): { approval: ApprovalItem; receipt: OperationReceipt } {
-  const store = getStore();
+  approvalOptions?: ApprovalPlatformOptions;
+}): Promise<{
+  approval: ApprovalItem;
+  approvalRecord: ApprovalRequestRecord;
+  receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
+  forwarded: boolean;
+}> {
+  const orgId = params.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
   const actionType = params.actionType ?? "engagement_letter";
 
   if (actionType === "weekly_digest") {
-    const digest = generateWeeklyDigest(store);
-    const id = `apr-${store.nextApprovalSeq++}`;
-    const now = new Date().toISOString();
-    const approval: ApprovalItem = {
-      id,
-      intakeId: "firm-digest",
-      matterNumber: "DIGEST-WEEKLY",
-      clientName: "Managing Partners Distribution List",
-      clientEmail: "partners@vanguardsterling.law",
-      actionType: "weekly_digest",
-      subject: `Weekly Open-Matter Digest — ${digest.periodLabel}`,
-      draftBody: digest.markdownSummary,
-      retainerAmountCents: digest.pendingRetainerPipelineCents,
-      stripeRetainerUrl: buildMatterRetainerUrl("DIGEST-WEEKLY", digest.pendingRetainerPipelineCents),
-      status: "pending_approval",
-      draftedBy: params.draftedBy || "AMOS Legal Ops Agent",
-      draftedAt: now,
-    };
-    store.approvals.unshift(approval);
+    const [allIntakes, rawApprovals] = await Promise.all([
+      listOrgIntakes(orgId),
+      listApprovalRequests(db, orgId, { limit: 200 }),
+    ]);
+    const digest = generateWeeklyDigest(allIntakes, rawApprovals.map(toApprovalItem));
+    const seq = await allocateSeq(orgId, "nextApprovalSeq");
+    const id = `apr-${seq}`;
+    const subject = `Weekly Open-Matter Digest — ${digest.periodLabel}`;
+    const draftedBy = params.draftedBy?.trim() || "AMOS Legal Ops Agent";
+    const stripeRetainerUrl = buildMatterRetainerUrl(
+      "DIGEST-WEEKLY",
+      digest.pendingRetainerPipelineCents
+    );
 
-    const receipt = recordReceipt(store, {
-      action: "approval.queued",
-      actor: approval.draftedBy,
-      actorType: params.actorType ?? "ai_agent",
-      targetId: approval.id,
-      targetLabel: `Weekly Open-Matter Digest (${digest.periodLabel})`,
-      summary:
-        "Queued weekly open-matter digest into Partner Approval Queue (pending_approval). External dispatch blocked until partner approval.",
-      governanceGate: "auto_logged",
-    });
-    return { approval, receipt };
+    const created = await createApprovalRequest(
+      db,
+      {
+        id,
+        orgId,
+        tenantId: params.tenantId ?? orgId,
+        appSlug: APP_SLUG,
+        title: subject,
+        summary: `Weekly open-matter digest (${digest.totalOpenMatters} open matters) queued for partner approval.`,
+        actionType: "weekly_digest",
+        scopeClassification: "data_modifying",
+        requestedBy: draftedBy,
+        targetRef: "firm-digest",
+        guardrails: ["partner_approval_gate", "no_auto_external_dispatch"],
+        payload: {
+          intakeId: "firm-digest",
+          matterNumber: "DIGEST-WEEKLY",
+          clientName: "Managing Partners Distribution List",
+          clientEmail: "partners@vanguardsterling.law",
+          actionType: "weekly_digest",
+          subject,
+          draftBody: digest.markdownSummary,
+          retainerAmountCents: digest.pendingRetainerPipelineCents,
+          stripeRetainerUrl,
+          draftedBy,
+        } satisfies LawApprovalPayload,
+      },
+      params.approvalOptions
+    );
+
+    return {
+      approval: toApprovalItem(created.approval),
+      approvalRecord: created.approval,
+      receipt: {
+        ...toDisplayReceipt(created.receipt),
+        actorType: params.actorType ?? "ai_agent",
+        targetId: created.approval.id,
+        targetLabel: `Weekly Open-Matter Digest (${digest.periodLabel})`,
+        governanceGate: "auto_logged",
+      },
+      operationReceipt: created.receipt,
+      forwarded: created.forwarded,
+    };
   }
 
-  const intake = store.intakes.find(
-    (i) => i.id === params.intakeId || i.matterNumber === params.intakeId
-  );
+  const intake = await findOrgIntake(orgId, params.intakeId);
   if (!intake) {
     throw new Error(`Intake not found: ${params.intakeId}`);
   }
@@ -1110,129 +1669,183 @@ Sincerely,
 ${intake.assignedAttorney}
 Vanguard & Sterling LLP`;
 
-  const id = `apr-${store.nextApprovalSeq++}`;
-  const now = new Date().toISOString();
-  const approval: ApprovalItem = {
-    id,
-    intakeId: intake.id,
-    matterNumber: intake.matterNumber,
-    clientName: intake.clientName,
-    clientEmail: intake.clientEmail,
-    actionType,
-    subject,
-    draftBody,
-    retainerAmountCents,
-    stripeRetainerUrl,
-    status: "pending_approval",
-    draftedBy: params.draftedBy?.trim() || "AMOS Engagement Drafting Agent",
-    draftedAt: now,
-  };
+  const seq = await allocateSeq(orgId, "nextApprovalSeq");
+  const id = `apr-${seq}`;
+  const draftedBy = params.draftedBy?.trim() || "AMOS Engagement Drafting Agent";
 
-  store.approvals.unshift(approval);
-
-  const receipt = recordReceipt(store, {
-    action: "approval.queued",
-    actor: approval.draftedBy,
-    actorType: params.actorType ?? "ai_agent",
-    targetId: approval.id,
-    targetLabel: `${intake.matterNumber} · ${intake.clientName}`,
-    summary: `Drafted ${actionType} ($${retainerUsd} retainer) and placed into Partner Approval Queue (pending_approval). No external email sent.`,
-    governanceGate: "auto_logged",
-    metadata: {
-      approvalId: approval.id,
-      intakeId: intake.id,
-      status: "pending_approval",
-      retainerAmountCents,
+  const created = await createApprovalRequest(
+    db,
+    {
+      id,
+      orgId,
+      tenantId: params.tenantId ?? orgId,
+      appSlug: APP_SLUG,
+      title: subject,
+      summary: `Drafted ${actionType} ($${retainerUsd} retainer) for ${intake.clientName} (${intake.matterNumber}) — awaiting human partner approval.`,
+      actionType,
+      scopeClassification: "data_modifying",
+      requestedBy: draftedBy,
+      targetRef: intake.id,
+      guardrails: ["partner_approval_gate", "no_auto_external_dispatch"],
+      payload: {
+        intakeId: intake.id,
+        matterNumber: intake.matterNumber,
+        clientName: intake.clientName,
+        clientEmail: intake.clientEmail,
+        actionType,
+        subject,
+        draftBody,
+        retainerAmountCents,
+        stripeRetainerUrl,
+        draftedBy,
+      } satisfies LawApprovalPayload,
     },
-  });
+    params.approvalOptions
+  );
 
-  return { approval, receipt };
+  return {
+    approval: toApprovalItem(created.approval),
+    approvalRecord: created.approval,
+    receipt: {
+      ...toDisplayReceipt(created.receipt),
+      actorType: params.actorType ?? "ai_agent",
+      targetId: created.approval.id,
+      targetLabel: `${intake.matterNumber} · ${intake.clientName}`,
+      summary: `Drafted ${actionType} ($${retainerUsd} retainer) and placed into Partner Approval Queue (pending_approval). No external email sent.`,
+      governanceGate: "auto_logged",
+    },
+    operationReceipt: created.receipt,
+    forwarded: created.forwarded,
+  };
 }
 
-export function approveQueuedItem(params: {
+export async function approveQueuedItem(params: {
+  orgId?: string;
   approvalId: string;
   partnerName?: string;
-}): {
+  rationale?: string;
+  approvalOptions?: ApprovalPlatformOptions;
+}): Promise<{
   approval: ApprovalItem;
+  approvalRecord: ApprovalRequestRecord;
   intake?: IntakeRecord;
   receipt: OperationReceipt;
-} {
-  const store = getStore();
-  const approval = store.approvals.find((a) => a.id === params.approvalId);
-  if (!approval) {
-    throw new Error(`Approval item not found: ${params.approvalId}`);
-  }
-  if (approval.status !== "pending_approval") {
-    throw new Error(`Approval item ${params.approvalId} is already ${approval.status}`);
-  }
+  operationReceipt: OperationReceiptV2;
+  feedbackSignal: ApprovalFeedbackSignal;
+  forwarded: boolean;
+}> {
+  const orgId = params.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
 
   const partnerName = params.partnerName?.trim() || "David Sterling, Esq.";
-  const now = new Date().toISOString();
+  const rationale =
+    params.rationale?.trim() || "Partner reviewed draft, conflict status, and retainer link.";
 
-  const receipt = recordReceipt(store, {
-    action: `${approval.actionType}.approved_sent`,
-    actor: partnerName,
-    actorType: "human_partner",
-    targetId: approval.id,
-    targetLabel: `${approval.matterNumber} · ${approval.clientName}`,
-    summary: `Partner ${partnerName} approved & sent "${approval.subject}" to ${approval.clientEmail} with Stripe retainer link.`,
-    governanceGate: "partner_approved",
-    metadata: {
-      approvalId: approval.id,
-      intakeId: approval.intakeId,
-      recipient: approval.clientEmail,
-      retainerAmountCents: approval.retainerAmountCents,
-    },
-  });
+  const resolved = await resolveApprovalRequest(
+    db,
+    params.approvalId,
+    "approved",
+    partnerName,
+    rationale,
+    { orgId, ...(params.approvalOptions ?? {}) }
+  );
 
-  approval.status = "approved_sent";
-  approval.reviewedBy = partnerName;
-  approval.reviewedAt = now;
-  approval.receiptId = receipt.id;
+  const approvalItem = toApprovalItem(resolved.approval);
+  const now = resolved.approval.decision_at ?? new Date().toISOString();
 
-  const intake = store.intakes.find((i) => i.id === approval.intakeId);
-  if (
-    intake &&
-    approval.actionType === "engagement_letter" &&
-    (intake.stage === "new" || intake.stage === "conflict_check")
-  ) {
-    intake.stage = "engagement_sent";
-    intake.updatedAt = now;
+  let intake: IntakeRecord | undefined;
+  const found = await findOrgIntake(orgId, approvalItem.intakeId);
+  if (found) {
+    if (
+      approvalItem.actionType === "engagement_letter" &&
+      (found.stage === "new" || found.stage === "conflict_check")
+    ) {
+      found.stage = "engagement_sent";
+      found.updatedAt = now;
+      await db.withOrg(orgId, (ctx) => ctx.putRecord(INTAKES_COLLECTION, found.id, found));
+    } else if (approvalItem.actionType === "conflict_override" && found.conflictCheck) {
+      found.conflictCheck = {
+        ...found.conflictCheck,
+        status: "cleared_with_waiver",
+        waiverNotes: rationale,
+        waiverApprovedBy: partnerName,
+        waiverApprovedAt: now,
+        receiptId: resolved.receipt.receipt_id,
+      };
+      found.updatedAt = now;
+      await db.withOrg(orgId, (ctx) => ctx.putRecord(INTAKES_COLLECTION, found.id, found));
+    }
+    intake = found;
   }
 
-  return { approval, intake, receipt };
+  return {
+    approval: approvalItem,
+    approvalRecord: resolved.approval,
+    intake,
+    receipt: {
+      ...toDisplayReceipt(resolved.receipt),
+      action: `${approvalItem.actionType}.approved_sent`,
+      actor: partnerName,
+      actorType: "human_partner",
+      targetId: approvalItem.id,
+      targetLabel: `${approvalItem.matterNumber} · ${approvalItem.clientName}`,
+      summary: `Partner ${partnerName} approved & sent "${approvalItem.subject}" to ${approvalItem.clientEmail}.`,
+      governanceGate: "partner_approved",
+    },
+    operationReceipt: resolved.receipt,
+    feedbackSignal: resolved.feedbackSignal,
+    forwarded: resolved.forwarded,
+  };
 }
 
-export function rejectQueuedItem(params: {
+export async function rejectQueuedItem(params: {
+  orgId?: string;
   approvalId: string;
   partnerName?: string;
   reason?: string;
-}): { approval: ApprovalItem; receipt: OperationReceipt } {
-  const store = getStore();
-  const approval = store.approvals.find((a) => a.id === params.approvalId);
-  if (!approval) {
-    throw new Error(`Approval item not found: ${params.approvalId}`);
-  }
+  approvalOptions?: ApprovalPlatformOptions;
+}): Promise<{
+  approval: ApprovalItem;
+  approvalRecord: ApprovalRequestRecord;
+  receipt: OperationReceipt;
+  operationReceipt: OperationReceiptV2;
+  feedbackSignal: ApprovalFeedbackSignal;
+  forwarded: boolean;
+}> {
+  const orgId = params.orgId ?? DEMO_ORG_ID;
+  await ensureOrgInitialized(orgId);
+  const db = getDb();
 
   const partnerName = params.partnerName?.trim() || "David Sterling, Esq.";
   const reason = params.reason?.trim() || "Returned for manual attorney revision.";
-  const now = new Date().toISOString();
 
-  const receipt = recordReceipt(store, {
-    action: `${approval.actionType}.rejected`,
-    actor: partnerName,
-    actorType: "human_partner",
-    targetId: approval.id,
-    targetLabel: `${approval.matterNumber} · ${approval.clientName}`,
-    summary: `Partner ${partnerName} rejected draft "${approval.subject}": ${reason}`,
-    governanceGate: "partner_approved",
-  });
+  const resolved = await resolveApprovalRequest(
+    db,
+    params.approvalId,
+    "denied",
+    partnerName,
+    reason,
+    { orgId, ...(params.approvalOptions ?? {}) }
+  );
 
-  approval.status = "rejected";
-  approval.reviewedBy = partnerName;
-  approval.reviewedAt = now;
-  approval.rejectionReason = reason;
-  approval.receiptId = receipt.id;
+  const approvalItem = toApprovalItem(resolved.approval);
 
-  return { approval, receipt };
+  return {
+    approval: approvalItem,
+    approvalRecord: resolved.approval,
+    receipt: {
+      ...toDisplayReceipt(resolved.receipt),
+      action: `${approvalItem.actionType}.rejected`,
+      actor: partnerName,
+      actorType: "human_partner",
+      targetId: approvalItem.id,
+      targetLabel: `${approvalItem.matterNumber} · ${approvalItem.clientName}`,
+      summary: `Partner ${partnerName} rejected draft "${approvalItem.subject}": ${reason}`,
+      governanceGate: "partner_approved",
+    },
+    operationReceipt: resolved.receipt,
+    feedbackSignal: resolved.feedbackSignal,
+    forwarded: resolved.forwarded,
+  };
 }

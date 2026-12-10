@@ -61,7 +61,11 @@ export function NewIntakeModal({ open, onClose, onCreated }: NewIntakeModalProps
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Could not create intake");
+        const errMsg =
+          typeof data.error === "string"
+            ? data.error
+            : data.error?.message || "Could not create intake";
+        throw new Error(errMsg);
       }
       setClientName("");
       setClientEmail("");
