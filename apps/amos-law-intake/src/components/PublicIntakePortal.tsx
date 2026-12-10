@@ -68,7 +68,11 @@ export function PublicIntakePortal({ stripeCheckoutUrl }: PublicIntakePortalProp
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Unable to submit intake request");
+        const errMsg =
+          typeof data.error === "string"
+            ? data.error
+            : data.error?.message || "Unable to submit intake request";
+        throw new Error(errMsg);
       }
       setConfirmation({
         intake: data.intake,

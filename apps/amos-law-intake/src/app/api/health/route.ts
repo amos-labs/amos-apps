@@ -4,14 +4,17 @@ import {
   ECOSYSTEM,
   PRODUCT_SHAPE,
 } from "../../../lib/config.ts";
+import { ensureAppSchema, getDb } from "../../../lib/amos.ts";
 
 export async function GET() {
-  return Response.json({
-    ok: true,
+  await ensureAppSchema();
+  const payload = await getDb().health({
     service: APP_SLUG,
     version: APP_VERSION,
-    product_shape: PRODUCT_SHAPE,
-    ecosystem: ECOSYSTEM,
-    timestamp: new Date().toISOString(),
+    extra: {
+      product_shape: PRODUCT_SHAPE,
+      ecosystem: ECOSYSTEM,
+    },
   });
+  return Response.json(payload, { status: payload.ok ? 200 : 503 });
 }

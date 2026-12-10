@@ -140,7 +140,11 @@ export function LawIntakeDashboard({
     });
     const json = await res.json();
     if (!res.ok || !json.ok) {
-      throw new Error(json.error || "Action failed");
+      const errMsg =
+        typeof json.error === "string"
+          ? json.error
+          : json.error?.message || "Action failed";
+      throw new Error(errMsg);
     }
     if (json.snapshot) {
       setData({

@@ -1,28 +1,81 @@
 {
+  "schema_version": "1.0.0",
   "name": "Estimate & Invoice Recovery Desk",
   "slug": "amos-invoice-recovery",
-  "description": "AI-operated accounts receivable and stale estimate recovery desk for roofing, HVAC, plumbing, electrical, and field-service contractors. Drafts tailored 15/30/60-day SMS and email nudges with hosted payment links and enforces mandatory owner approval with immutable audit receipts.",
   "version": "1.0.0",
+  "description": "AI-operated accounts receivable and stale estimate recovery desk for roofing, HVAC, plumbing, electrical, and field-service contractors. Drafts tailored 15/30/60-day SMS and email nudges with hosted payment links, enforces mandatory owner approval synced to AMOS Portfolio Inbox, and persists canonical OperationReceipt v2 records inside PostgreSQL FORCE RLS storage.",
   "product_shape": "standalone-app",
   "ecosystem": "amos",
-  "target_buyer": "Roofing, HVAC, plumbing, electrical, and field-service contractors with $15k-$80k sitting in unclosed estimates and 15/30/60-day overdue invoices",
+  "target_buyer": "Roofing, HVAC, plumbing, electrical, and field-service contractors with $15k–$80k sitting in unclosed estimates and 15/30/60-day overdue invoices",
+  "receipt_schema": "amos.receipt.v2",
+  "mcp_endpoint": "/api/mcp",
+  "mcp_protocol": "jsonrpc-2.0",
+  "mcp_tools": [
+    {
+      "name": "list_overdue_invoices",
+      "description": "List overdue contractor invoices and stale estimates filtered by aging bucket (15d, 30d, 60d+, stale_estimate), status, or trade.",
+      "access": "read",
+      "governance": "read_only"
+    },
+    {
+      "name": "draft_recovery_nudge",
+      "description": "Draft a tailored SMS or email recovery reminder for a specific invoice or stale estimate. Always routes to the Owner Approval Queue and AMOS Portfolio Inbox (never dispatches autonomously) and emits canonical OperationReceipt v2.",
+      "access": "write",
+      "governance": "owner_approval_required"
+    },
+    {
+      "name": "mark_invoice_recovered",
+      "description": "Mark an overdue invoice or stale estimate as paid/recovered with payment reference and recovery method, superseding open nudges and emitting a canonical OperationReceipt v2.",
+      "access": "write",
+      "governance": "authenticated_receipted_write"
+    },
+    {
+      "name": "get_recovery_metrics",
+      "description": "Return live KPI summary including total overdue dollars, stale estimate pipeline, recovered cash this month, pending approvals, bucket breakdown, and recovery rate.",
+      "access": "read",
+      "governance": "read_only"
+    }
+  ],
+  "auth": {
+    "type": "jwt_jwks_or_hs256",
+    "headers": [
+      "X-Amos-Identity",
+      "Authorization"
+    ],
+    "jwks_url": "https://app.amoslabs.com/.well-known/jwks.json",
+    "required_entitlement": "app.access",
+    "fail_closed": true,
+    "demo_mode_opt_in": "AMOS_DEMO_MODE=1"
+  },
   "pricing": {
     "currency": "USD",
-    "billing_model": "subscription",
     "billing_provider": "stripe_connect",
+    "summary": "$99/mo Starter · $199/mo Pro Shop (Stripe Connect via AMOS Marketplace)",
     "checkout_url": "https://marketplace.amoslabs.com/apps/amos-invoice-recovery",
     "plans": [
       {
         "id": "starter",
         "name": "Starter",
         "price_monthly_usd": 99,
-        "summary": "Up to 150 active invoices & estimates, QuickBooks/Stripe sync, owner-approved SMS & email nudges, immutable receipt log."
+        "seats": "Up to 150 active invoices & estimates",
+        "features": [
+          "Aging buckets (15d, 30d, 60d+) & stale estimate recovery",
+          "Owner-approved SMS & email nudges synced to AMOS Portfolio Inbox",
+          "Canonical OperationReceipt v2 SHA-256 ledger",
+          "QuickBooks/Stripe hosted payment link workflow"
+        ]
       },
       {
         "id": "pro_shop",
         "name": "Pro Shop",
         "price_monthly_usd": 199,
-        "summary": "Unlimited invoices & estimates, multi-branch contractor routing, custom tone templates, MCP agent automation, priority SES/SMS deliverability."
+        "seats": "Unlimited invoices & multi-branch routing",
+        "features": [
+          "Everything in Starter",
+          "PostgreSQL FORCE RLS multi-tenant shop isolation",
+          "Authenticated MCP agent automation & custom tone templates",
+          "Priority SES/SMS deliverability & ROI analytics"
+        ]
       }
     ]
   },
@@ -31,75 +84,30 @@
     "stale_estimate_recovery",
     "ai_nudge_drafting",
     "human_in_the_loop_owner_approval",
-    "immutable_receipt_ledger",
+    "portfolio_inbox_sync",
+    "amos_receipt_v2",
+    "postgres_force_rls",
     "recovery_roi_modeling",
-    "quickbooks_stripe_sync_ready",
-    "ses_sms_dispatch_ready",
-    "mcp_json_rpc_2_0"
+    "mcp_jsonrpc_2_0"
   ],
-  "mcp_endpoint": "/api/mcp",
-  "mcp_protocol_version": "2024-11-05",
-  "mcp_tools": [
-    {
-      "name": "list_overdue_invoices",
-      "description": "List overdue invoices and stale estimates filtered by aging bucket (15d, 30d, 60d+, stale_estimate), status (overdue, stale_estimate, recovered), or trade.",
-      "mutating": false,
-      "requires_human_approval": false
-    },
-    {
-      "name": "draft_recovery_nudge",
-      "description": "Draft a tailored SMS or email recovery reminder for a specific invoice or stale estimate. Places the draft into the Owner Approval Queue without dispatching externally.",
-      "mutating": true,
-      "requires_human_approval": true
-    },
-    {
-      "name": "mark_invoice_recovered",
-      "description": "Mark an overdue invoice or stale estimate as paid/recovered with payment reference and recovery method, updating monthly recovered totals and writing an immutable receipt.",
-      "mutating": true,
-      "requires_human_approval": false
-    },
-    {
-      "name": "get_recovery_metrics",
-      "description": "Return live KPI summary including total overdue dollars, stale estimate pipeline, recovered cash this month, pending approvals, bucket breakdown, and recovery rate.",
-      "mutating": false,
-      "requires_human_approval": false
-    }
-  ],
-  "auth_contract": {
-    "mode": "tenant_bearer_or_amos_session",
-    "headers": {
-      "authorization": "Bearer <AMOS_API_KEY> (optional in local/demo mode; required in production multi-tenant deployment)",
-      "x_tenant_id": "X-AMOS-Tenant-Id (identifies contractor shop workspace)"
-    },
-    "owner_approval_required_for": [
-      "outbound_sms_dispatch",
-      "outbound_email_dispatch",
-      "60_day_escalation_notice"
-    ]
-  },
   "governance_rails": {
-    "autonomous_customer_dispatch": false,
-    "mandatory_human_approval_queue": true,
-    "immutable_receipt_hashing": "sha256",
-    "tone_guardrails": [
-      "No legal threats or unauthorized lien filings in AI-drafted messages",
-      "15d nudges remain warm, relationship-preserving check-ins",
-      "30d nudges include direct hosted payment link and clear invoice summary",
-      "60d+ escalations require explicit owner review before dispatch"
-    ],
-    "max_nudges_per_invoice_per_week": 2
+    "auth_policy": "All write REST endpoints and MCP write tools require a verified AMOS JWT (JWKS or HS256 via X-Amos-Identity or Authorization: Bearer) with active 'app.access' entitlement. Unauthenticated writes fail closed with HTTP 401/403 unless explicit preview opt-in AMOS_DEMO_MODE=1 is configured.",
+    "approval_policy": "Zero autonomous customer SMS/email dispatch. Every 15d/30d reminder, stale estimate follow-up, and 60d+ payment escalation enters amos_approval_queue (status: pending) and syncs to AMOS Portfolio Inbox until explicitly approved by the shop owner.",
+    "audit_policy": "Every state-mutating action persists a canonical AMOS OperationReceipt v2 (amos.receipt.v2) with deterministic SHA-256 receipt_hash inside PostgreSQL FORCE RLS storage."
   },
   "entrypoints": {
-    "web_ui": "/",
+    "dashboard": "/",
     "health": "/api/health",
-    "invoices_api": "/api/invoices",
     "mcp": "/api/mcp",
     "agent_card": "/.well-known/agent.json",
     "llms_txt": "/llms.txt",
+    "invoices_api": "/api/invoices",
+    "approvals_api": "/api/approvals",
+    "receipts_api": "/api/receipts",
     "agent_context": "/agent-context.md"
   },
   "ecosystem_links": {
-    "amos_home": "https://amoslabs.com",
+    "amos_labs": "https://amoslabs.com",
     "amos_marketplace": "https://marketplace.amoslabs.com",
     "amos_whitepaper": "https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md"
   }

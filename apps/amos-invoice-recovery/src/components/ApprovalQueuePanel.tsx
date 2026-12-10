@@ -388,7 +388,10 @@ export default function ApprovalQueuePanel({
         {activeTab === "receipts" && (
           <div className="space-y-2">
             {receipts.map((receipt) => {
-              const badge = ACTION_BADGE[receipt.action];
+              const badge = ACTION_BADGE[receipt.action] ?? {
+                label: receipt.action,
+                style: "bg-slate-700/70 text-slate-200 border-slate-600",
+              };
               return (
                 <div
                   key={receipt.id}

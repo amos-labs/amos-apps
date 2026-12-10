@@ -1,35 +1,29 @@
 # Estimate & Invoice Recovery Desk (`amos-invoice-recovery`)
 
-> Standalone AMOS micro-business that helps roofing, HVAC, plumbing, electrical, and field-service contractors recover $15k–$80k sitting in unclosed estimates and 15/30/60-day overdue invoices — with mandatory owner approval and immutable receipts on every outbound nudge.
+> AI-operated accounts receivable and stale estimate recovery desk for roofing, HVAC, plumbing, electrical, and field-service contractors. Drafts tailored 15/30/60-day SMS and email nudges with hosted payment links, enforces mandatory owner approval synced to AMOS Portfolio Inbox, and persists canonical OperationReceipt v2 records inside PostgreSQL FORCE RLS storage.
 
-## Product Metadata
-- **Slug:** `amos-invoice-recovery`
-- **Product Shape:** `standalone-app`
-- **Ecosystem:** `amos`
-- **Pricing:** `$99/mo Starter` · `$199/mo Pro Shop` (Stripe Connect via AMOS Marketplace)
-- **Target Trades:** Roofing, HVAC, Plumbing, Electrical, General Field Services
+## Pricing & Ecosystem
+- **Version:** 1.0.0
+- **Product Shape:** `standalone-app` (AMOS ecosystem)
+- **Pricing:** $99/mo Starter · $199/mo Pro Shop (Stripe Connect via AMOS Marketplace)
+- **Checkout / Marketplace:** https://marketplace.amoslabs.com/apps/amos-invoice-recovery
+- **AMOS Ecosystem:** https://amoslabs.com | https://marketplace.amoslabs.com
 
-## Key Entrypoints
-- Web Dashboard: `/`
-- Health Check: `GET /api/health`
-- Receivables & Queue API: `GET | POST | PATCH /api/invoices`
-- MCP JSON-RPC 2.0 Server: `POST /api/mcp`
-- Agent Card: `/.well-known/agent.json`
-- Full Agent Runbook: `/agent-context.md`
+## Authentication, Governance & Receipts
+- **Auth:** JWT verified via JWKS (`https://app.amoslabs.com/.well-known/jwks.json`) or HS256 service secret via `X-Amos-Identity` or `Authorization: Bearer <jwt>`
+- **Required Entitlement:** `app.access` (fail-closed HTTP 401/403; explicit preview opt-in via `AMOS_DEMO_MODE=1`)
+- **Receipt Schema:** `amos.receipt.v2` (canonical OperationReceipt v2 with deterministic SHA-256 `receipt_hash`)
+- **Approvals:** High-impact external actions enter the Human Approval Queue and sync to AMOS Portfolio Inbox.
 
-## Core Capabilities
-1. **Aging Buckets & Stale Estimates:** Segments contractor receivables into `15d` (polite check-in), `30d` (firm payment-link nudge), `60d+` (owner escalation), and `stale_estimate` (unclosed bid follow-up).
-2. **Owner Approval Queue (Human-in-the-Loop):** AI agents can draft tailored SMS/email reminders via REST or MCP (`draft_recovery_nudge`), but zero messages are sent to customers until the shop owner clicks **Approve & Dispatch** (or edits/rejects).
-3. **Immutable Receipt Log:** Every draft, edit, approval/dispatch, rejection, new invoice, and recovered payment produces a SHA-256 hashed receipt (`rcpt_...`).
-4. **Recovery ROI Calculator:** Models contractor cash recovery vs the `$99/mo` Starter plan.
+## Entrypoints
+- `/` — Web workspace & operational dashboard
+- `/api/health` — Live health & truthful storage mode probe (`postgres` | `file-dev`)
+- `/api/mcp` — Authenticated JSON-RPC 2.0 MCP server
+- `/.well-known/agent.json` — Machine-readable Agent Card
+- `/llms.txt` — This orientation document
 
-## MCP Tools (`POST /api/mcp`)
-- `list_overdue_invoices` — Filter receivables/estimates by bucket, status, or trade.
-- `draft_recovery_nudge` — Queue an AI-drafted SMS/email nudge for owner approval.
-- `mark_invoice_recovered` — Record payment received and update monthly recovery KPIs.
-- `get_recovery_metrics` — Retrieve live KPI totals and bucket breakdown.
-
-## AMOS Ecosystem
-- AMOS Labs: https://amoslabs.com
-- AMOS Marketplace: https://marketplace.amoslabs.com
-- AMOS Whitepaper: https://github.com/amos-labs/.github/blob/main/WHITEPAPER.md
+## MCP Tools
+- `list_overdue_invoices` (read): List overdue contractor invoices and stale estimates filtered by aging bucket (15d, 30d, 60d+, stale_estimate), status, or trade.
+- `draft_recovery_nudge` (write): Draft a tailored SMS or email recovery reminder for a specific invoice or stale estimate. Always routes to the Owner Approval Queue and AMOS Portfolio Inbox (never dispatches autonomously) and emits canonical OperationReceipt v2.
+- `mark_invoice_recovered` (write): Mark an overdue invoice or stale estimate as paid/recovered with payment reference and recovery method, superseding open nudges and emitting a canonical OperationReceipt v2.
+- `get_recovery_metrics` (read): Return live KPI summary including total overdue dollars, stale estimate pipeline, recovered cash this month, pending approvals, bucket breakdown, and recovery rate.

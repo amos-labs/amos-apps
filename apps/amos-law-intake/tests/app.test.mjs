@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  createAmosDb,
+  signAmosHs256Token,
+  verifyOperationReceiptV2,
+} from "@amos/app-sdk";
 
 import { GET as healthGet } from "../src/app/api/health/route.ts";
 import {
@@ -10,22 +16,74 @@ import {
   PATCH as intakesPatch,
   POST as intakesPost,
 } from "../src/app/api/intakes/route.ts";
+import {
+  GET as approvalsGet,
+  PATCH as approvalsPatch,
+} from "../src/app/api/approvals/route.ts";
+import { GET as receiptsGet } from "../src/app/api/receipts/route.ts";
 import { GET as mcpGet, POST as mcpPost } from "../src/app/api/mcp/route.ts";
-import { resetStore } from "../src/lib/store.ts";
+import {
+  getAgentCard,
+  getLlmsTxt,
+  setDbForTesting,
+} from "../src/lib/amos.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
-function makeJsonRequest(url, method, body) {
+const TEST_SECRET = "law-intake-test-hs256-secret";
+let tempDir = "";
+let storeFile = "";
+
+function makeToken(claims = {}) {
+  return signAmosHs256Token(
+    {
+      org_id: "org_vanguard_law",
+      tenant_id: "org_vanguard_law",
+      sub: "user_partner_sterling",
+      email: "dsterling@vanguardsterling.law",
+      role: "partner",
+      entitlements: ["app.access"],
+      scopes: ["read", "write"],
+      ...claims,
+    },
+    TEST_SECRET
+  );
+}
+
+function makeJsonRequest(url, method, body, headers = {}) {
   return new Request(url, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...headers,
+    },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 }
 
-describe("amos-law-intake health & deployment contracts", () => {
-  it("GET /api/health returns 200 with service metadata", async () => {
+function setupFreshDb() {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "amos-law-intake-test-"));
+  storeFile = path.join(tempDir, "store.json");
+  setDbForTesting(createAmosDb({ fallbackFilePath: storeFile }));
+  process.env.AMOS_APP_SHARED_SECRET = TEST_SECRET;
+  delete process.env.AMOS_DEMO_MODE;
+  delete process.env.AMOS_PLATFORM_URL;
+  delete process.env.AMOS_PLATFORM_API_KEY;
+}
+
+function cleanupTempDir() {
+  setDbForTesting(null);
+  if (tempDir && fs.existsSync(tempDir)) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+describe("amos-law-intake health, SDK discovery & deployment contracts", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  it("GET /api/health reports truthful storageMode ('file-dev' & 'postgres') and amos.receipt.v2", async () => {
     const res = await healthGet();
     assert.equal(res.status, 200);
     const data = await res.json();
@@ -34,15 +92,44 @@ describe("amos-law-intake health & deployment contracts", () => {
     assert.equal(data.version, "1.0.0");
     assert.equal(data.product_shape, "standalone-app");
     assert.equal(data.ecosystem, "amos");
+    assert.equal(data.storageMode, "file-dev");
+    assert.equal(data.databaseConfigured, false);
+    assert.equal(data.receiptSchema, "amos.receipt.v2");
+
+    // Verify postgres mode reporting with mocked pg.Pool
+    const pgQueries = [];
+    const mockPool = {
+      async query(sql) {
+        pgQueries.push(sql);
+        return { rows: [{ ok: 1 }], rowCount: 1 };
+      },
+      async connect() {
+        return {
+          async query() {
+            return { rows: [], rowCount: 0 };
+          },
+          release() {},
+        };
+      },
+      async end() {},
+    };
+    setDbForTesting(createAmosDb({ pool: mockPool }));
+    const pgRes = await healthGet();
+    assert.equal(pgRes.status, 200);
+    const pgData = await pgRes.json();
+    assert.equal(pgData.ok, true);
+    assert.equal(pgData.storageMode, "postgres");
+    assert.equal(pgData.databaseConfigured, true);
+    assert.ok(pgQueries.some((q) => q.includes("FORCE ROW LEVEL SECURITY")));
+    assert.ok(pgQueries.some((q) => q.includes("SELECT 1")));
   });
 
-  it("verifies all mandatory agent-readable & AMOS deployment files", () => {
+  it("verifies SDK-built agent.json, llms.txt, Dockerfile sdk-builder stage, and amos.yaml", () => {
     const agentJsonPath = path.join(ROOT, "public", ".well-known", "agent.json");
     const llmsTxtPath = path.join(ROOT, "public", "llms.txt");
     const agentContextPath = path.join(ROOT, "public", "agent-context.md");
     const amosYamlPath = path.join(ROOT, "amos.yaml");
     const dockerfilePath = path.join(ROOT, "Dockerfile");
-    const readmePath = path.join(ROOT, "README.md");
 
     for (const filePath of [
       agentJsonPath,
@@ -50,54 +137,29 @@ describe("amos-law-intake health & deployment contracts", () => {
       agentContextPath,
       amosYamlPath,
       dockerfilePath,
-      readmePath,
     ]) {
       assert.ok(fs.existsSync(filePath), `Missing required file: ${filePath}`);
     }
 
     const agentCard = JSON.parse(fs.readFileSync(agentJsonPath, "utf8"));
-    const requiredKeys = [
-      "name",
-      "slug",
-      "description",
-      "version",
-      "product_shape",
-      "ecosystem",
-      "pricing",
-      "capabilities",
-      "mcp_endpoint",
-      "mcp_tools",
-      "auth_contract",
-      "governance_rails",
-      "entrypoints",
-      "ecosystem_links",
-    ];
-    for (const key of requiredKeys) {
-      assert.ok(key in agentCard, `agent.json missing key: ${key}`);
-    }
+    assert.deepEqual(agentCard, getAgentCard());
     assert.equal(agentCard.slug, "amos-law-intake");
+    assert.equal(agentCard.receipt_schema, "amos.receipt.v2");
+    assert.equal(agentCard.auth.fail_closed, true);
+    assert.equal(agentCard.auth.required_entitlement, "app.access");
     assert.equal(agentCard.mcp_endpoint, "/api/mcp");
-    assert.equal(agentCard.ecosystem_links.amos_labs, "https://amoslabs.com");
-    assert.equal(
-      agentCard.ecosystem_links.amos_marketplace,
-      "https://marketplace.amoslabs.com"
-    );
-    assert.match(agentCard.ecosystem_links.amos_whitepaper, /WHITEPAPER\.md$/);
 
     const llmsTxt = fs.readFileSync(llmsTxtPath, "utf8");
+    assert.equal(llmsTxt, getLlmsTxt());
     assert.match(llmsTxt, /amos-law-intake/);
+    assert.match(llmsTxt, /amos\.receipt\.v2/);
     assert.match(llmsTxt, /\/api\/mcp/);
-    assert.match(llmsTxt, /pending_approval/);
-
-    const agentContext = fs.readFileSync(agentContextPath, "utf8");
-    assert.match(agentContext, /run_conflict_check/);
-    assert.match(agentContext, /queue_engagement_letter/);
-    assert.match(agentContext, /OperationReceipt/);
 
     const dockerfile = fs.readFileSync(dockerfilePath, "utf8");
+    assert.match(dockerfile, /AS sdk-builder/);
     assert.match(dockerfile, /public\.ecr\.aws\/docker\/library\/node:20-alpine/);
     assert.doesNotMatch(dockerfile, /^FROM node:20-alpine/m);
-    assert.match(dockerfile, /CMD \["node", "server\.js"\]/);
+    assert.match(dockerfile, /CMD \["node", "apps\/amos-law-intake\/server\.js"\]/);
 
     const amosYaml = fs.readFileSync(amosYamlPath, "utf8");
     assert.match(amosYaml, /name:\s*amos-law-intake/);
@@ -105,109 +167,242 @@ describe("amos-law-intake health & deployment contracts", () => {
   });
 });
 
-describe("REST /api/intakes end-to-end governed legal workflow", () => {
-  beforeEach(() => {
-    resetStore();
-  });
+describe("Auth fail-closed, entitlements, multi-tenant RLS isolation & durable persistence", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
 
-  it("lists seeded intakes, metrics, approvals, and receipts", async () => {
-    const res = await intakesGet(new Request("http://localhost:3000/api/intakes"));
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.equal(data.ok, true);
-    assert.ok(data.intakes.length >= 6);
-    assert.ok(data.metrics.activeIntakes >= 4);
-    assert.ok(data.metrics.awaitingPartnerApproval >= 2);
-    assert.ok(data.receipts.length >= 4);
-  });
+  it("allows unauthenticated read-only demo preview on GET /api/intakes while failing closed (401/403) on writes", async () => {
+    // Public read-only preview returns seeded demo org
+    const previewRes = await intakesGet(
+      new Request("http://localhost:3000/api/intakes")
+    );
+    assert.equal(previewRes.status, 200);
+    const preview = await previewRes.json();
+    assert.equal(preview.ok, true);
+    assert.equal(preview.demo, true);
+    assert.equal(preview.readOnlyPreview, true);
+    assert.ok(preview.intakes.length >= 6);
 
-  it("creates intake, runs conflict check, queues engagement letter, and approves with OperationReceipt", async () => {
-    // 1. Create new prospective client intake (as if via /intake portal)
-    const createRes = await intakesPost(
+    // Unauthenticated POST /api/intakes -> 401
+    const unauthPost = await intakesPost(
       makeJsonRequest("http://localhost:3000/api/intakes", "POST", {
-        clientName: "Jordan Ellis",
-        clientEmail: "jellis@meridianbiolabs.com",
-        companyName: "Meridian BioLabs LLC",
+        clientName: "Blocked Client",
+        clientEmail: "blocked@example.com",
         practiceArea: "Commercial Litigation",
-        opposingParty: "Pacific Coast Development Corp",
-        urgency: "urgent",
-        summary: "Disputed laboratory build-out milestone withholding of $145,000.",
+        summary: "Should fail closed without AMOS JWT.",
       })
+    );
+    assert.equal(unauthPost.status, 401);
+
+    // Unauthenticated PATCH /api/intakes -> 401
+    const unauthPatch = await intakesPatch(
+      makeJsonRequest("http://localhost:3000/api/intakes", "PATCH", {
+        action: "run_conflict_check",
+        intakeId: "int-101",
+      })
+    );
+    assert.equal(unauthPatch.status, 401);
+
+    // Unauthenticated /api/approvals and /api/receipts -> 401
+    assert.equal(
+      (await approvalsGet(new Request("http://localhost:3000/api/approvals"))).status,
+      401
+    );
+    assert.equal(
+      (await receiptsGet(new Request("http://localhost:3000/api/receipts"))).status,
+      401
+    );
+
+    // Valid token WITHOUT app.access entitlement -> 403
+    const noEntitlementToken = makeToken({ entitlements: ["billing.only"] });
+    const forbiddenRes = await intakesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/intakes",
+        "POST",
+        {
+          clientName: "No Access",
+          clientEmail: "noaccess@example.com",
+          practiceArea: "Estate Planning",
+          summary: "Should fail closed with 403.",
+        },
+        { Authorization: `Bearer ${noEntitlementToken}` }
+      )
+    );
+    assert.equal(forbiddenRes.status, 403);
+  });
+
+  it("isolates orgs, persists durably across DB restarts, and emits verifiable OperationReceipt v2 + unified approvals", async () => {
+    const firmAToken = makeToken({
+      org_id: "org_firm_alpha",
+      email: "elena@firmalpha.law",
+    });
+    const firmBToken = makeToken({
+      org_id: "org_firm_beta",
+      email: "julian@firmbeta.law",
+    });
+
+    // 1. Firm A creates a new intake
+    const createRes = await intakesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/intakes",
+        "POST",
+        {
+          clientName: "Jordan Ellis",
+          clientEmail: "jellis@meridianbiolabs.com",
+          companyName: "Meridian BioLabs LLC",
+          practiceArea: "Commercial Litigation",
+          opposingParty: "Pacific Coast Development Corp",
+          urgency: "urgent",
+          summary: "Disputed laboratory build-out milestone withholding of $145,000.",
+        },
+        { "X-Amos-Identity": firmAToken }
+      )
     );
     assert.equal(createRes.status, 201);
     const created = await createRes.json();
     assert.equal(created.ok, true);
     assert.equal(created.intake.stage, "new");
-    assert.match(created.intake.matterNumber, /^MAT-2026-/);
-    assert.match(created.receipt.id, /^RCPT-2026-/);
-
+    assert.equal(
+      verifyOperationReceiptV2(created.operationReceipt).valid,
+      true
+    );
     const intakeId = created.intake.id;
 
-    // 2. Run conflict check -> should flag Pacific Coast Development Corp (existing client in registry)
-    const conflictRes = await intakesPatch(
-      makeJsonRequest("http://localhost:3000/api/intakes", "PATCH", {
-        action: "run_conflict_check",
-        intakeId,
-        checkedBy: "Elena Vance, Esq.",
+    // 2. Firm B CANNOT see Firm A's intake (org isolation)
+    const firmBList = await intakesGet(
+      new Request("http://localhost:3000/api/intakes", {
+        headers: { Authorization: `Bearer ${firmBToken}` },
       })
+    );
+    assert.equal(firmBList.status, 200);
+    const firmBData = await firmBList.json();
+    assert.equal(firmBData.orgId, "org_firm_beta");
+    assert.equal(firmBData.intakes.length, 0);
+
+    // 3. Simulate process restart (brand-new AmosDb instance reading same storeFile)
+    setDbForTesting(createAmosDb({ fallbackFilePath: storeFile }));
+    const firmAListAfterRestart = await intakesGet(
+      new Request("http://localhost:3000/api/intakes", {
+        headers: { Authorization: `Bearer ${firmAToken}` },
+      })
+    );
+    const firmAData = await firmAListAfterRestart.json();
+    assert.equal(firmAData.intakes.length, 1);
+    assert.equal(firmAData.intakes[0].id, intakeId);
+
+    // 4. Run conflict check -> flags Pacific Coast Development Corp AND creates pending conflict_override approval
+    const conflictRes = await intakesPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/intakes",
+        "PATCH",
+        {
+          action: "run_conflict_check",
+          intakeId,
+          checkedBy: "Elena Vance, Esq.",
+        },
+        { Authorization: `Bearer ${firmAToken}` }
+      )
     );
     assert.equal(conflictRes.status, 200);
     const conflictData = await conflictRes.json();
     assert.equal(conflictData.conflictCheck.status, "potential_conflict");
-    assert.ok(conflictData.conflictCheck.matches.length >= 1);
-    assert.equal(conflictData.intake.stage, "conflict_check");
+    assert.ok(conflictData.conflictOverrideApproval);
+    assert.equal(conflictData.conflictOverrideApproval.actionType, "conflict_override");
+    assert.equal(
+      verifyOperationReceiptV2(conflictData.operationReceipt).valid,
+      true
+    );
 
-    // 3. Partner logs written waiver clearance
+    // 5. Partner clears conflict waiver -> resolves canonical conflict_override approval + receipt v2
     const waiverRes = await intakesPatch(
-      makeJsonRequest("http://localhost:3000/api/intakes", "PATCH", {
-        action: "clear_conflict_waiver",
-        intakeId,
-        partnerName: "David Sterling, Esq.",
-        waiverNotes: "Informed written conflict waiver signed by both parties.",
-      })
+      makeJsonRequest(
+        "http://localhost:3000/api/intakes",
+        "PATCH",
+        {
+          action: "clear_conflict_waiver",
+          intakeId,
+          partnerName: "David Sterling, Esq.",
+          waiverNotes: "Informed written conflict waiver signed by both parties.",
+        },
+        { Authorization: `Bearer ${firmAToken}` }
+      )
     );
     assert.equal(waiverRes.status, 200);
     const waiverData = await waiverRes.json();
     assert.equal(waiverData.intake.conflictCheck.status, "cleared_with_waiver");
+    assert.equal(waiverData.approval.status, "approved");
+    assert.equal(
+      verifyOperationReceiptV2(waiverData.operationReceipt).valid,
+      true
+    );
 
-    // 4. Queue engagement letter -> MUST enter pending_approval (never auto-send)
+    // 6. Queue engagement letter -> creates canonical approval in amos_approval_queue
     const queueRes = await intakesPatch(
-      makeJsonRequest("http://localhost:3000/api/intakes", "PATCH", {
-        action: "queue_engagement_letter",
-        intakeId,
-      })
+      makeJsonRequest(
+        "http://localhost:3000/api/intakes",
+        "PATCH",
+        {
+          action: "queue_engagement_letter",
+          intakeId,
+        },
+        { Authorization: `Bearer ${firmAToken}` }
+      )
     );
     assert.equal(queueRes.status, 200);
     const queueData = await queueRes.json();
     assert.equal(queueData.approval.status, "pending_approval");
-    assert.match(queueData.approval.stripeRetainerUrl, /matter=MAT-2026-/);
+    assert.equal(
+      verifyOperationReceiptV2(queueData.operationReceipt).valid,
+      true
+    );
 
-    // 5. Partner clicks Approve & Send -> updates status, advances stage, writes partner_approved receipt
-    const approveRes = await intakesPatch(
-      makeJsonRequest("http://localhost:3000/api/intakes", "PATCH", {
-        action: "approve_item",
-        approvalId: queueData.approval.id,
-        partnerName: "David Sterling, Esq.",
-      })
+    // 7. Resolve engagement approval via canonical PATCH /api/approvals -> advances intake stage to engagement_sent!
+    const approveRes = await approvalsPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        {
+          id: queueData.approval.id,
+          decision: "approved",
+          partnerName: "David Sterling, Esq.",
+          rationale: "Conflict waived and retainer verified.",
+        },
+        { Authorization: `Bearer ${firmAToken}` }
+      )
     );
     assert.equal(approveRes.status, 200);
     const approveData = await approveRes.json();
-    assert.equal(approveData.approval.status, "approved_sent");
+    assert.equal(approveData.approval.status, "approved");
     assert.equal(approveData.intake.stage, "engagement_sent");
-    assert.equal(approveData.receipt.governanceGate, "partner_approved");
+    assert.equal(verifyOperationReceiptV2(approveData.receipt).valid, true);
+    assert.equal(approveData.feedbackSignal.signal_type, "human_approval_decision");
+
+    // 8. Verify canonical /api/receipts ledger
+    const receiptsRes = await receiptsGet(
+      new Request("http://localhost:3000/api/receipts", {
+        headers: { Authorization: `Bearer ${firmAToken}` },
+      })
+    );
+    assert.equal(receiptsRes.status, 200);
+    const receiptsJson = await receiptsRes.json();
+    assert.equal(receiptsJson.receiptSchema, "amos.receipt.v2");
+    assert.ok(receiptsJson.receipts.length >= 4);
+    for (const r of receiptsJson.receipts) {
+      assert.equal(verifyOperationReceiptV2(r).valid, true);
+    }
   });
 });
 
-describe("MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
-  beforeEach(() => {
-    resetStore();
-  });
+describe("Authenticated MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
 
-  it("handles GET discovery, initialize, and tools/list with all 4 tools", async () => {
+  it("exposes GET discovery, initialize, tools/list (all 4 tools), and fails closed on unauthenticated writes", async () => {
     const getRes = await mcpGet();
     assert.equal(getRes.status, 200);
     const meta = await getRes.json();
     assert.equal(meta.server.name, "amos-law-intake");
+    assert.equal(meta.receipt_schema, "amos.receipt.v2");
 
     const initRes = await mcpPost(
       makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
@@ -235,11 +430,33 @@ describe("MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
       "run_conflict_check",
       "queue_engagement_letter",
     ]);
+
+    // Unauthenticated write tool -> HTTP 401 fail-closed
+    const blockedWrite = await mcpPost(
+      makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "create_intake",
+          arguments: {
+            clientName: "Unauth Client",
+            clientEmail: "unauth@example.com",
+            practiceArea: "Corporate & Formation",
+            summary: "Must be rejected with 401.",
+          },
+        },
+      })
+    );
+    assert.equal(blockedWrite.status, 401);
   });
 
-  it("executes all 4 MCP tools cleanly and enforces pending_approval gate", async () => {
-    // list_intakes
-    const listCall = await mcpPost(
+  it("executes all 4 MCP tools with valid AMOS JWT and emits verifiable OperationReceipt v2 on every write", async () => {
+    const token = makeToken({ org_id: "org_mcp_law" });
+    const authHeaders = { "X-Amos-Identity": token };
+
+    // Read tool list_intakes (unauthenticated returns seeded demo preview)
+    const demoList = await mcpPost(
       makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
         jsonrpc: "2.0",
         id: 10,
@@ -247,60 +464,84 @@ describe("MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
         params: { name: "list_intakes", arguments: { stage: "new" } },
       })
     );
-    const listPayload = await listCall.json();
-    assert.equal(listPayload.result.isError, false);
-    assert.ok(listPayload.result.structuredContent.count >= 2);
+    const demoPayload = await demoList.json();
+    assert.equal(demoPayload.result.isError, false);
+    assert.ok(demoPayload.result.structuredContent.count >= 2);
 
-    // create_intake
+    // Authenticated create_intake
     const createCall = await mcpPost(
-      makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
-        jsonrpc: "2.0",
-        id: 11,
-        method: "tools/call",
-        params: {
-          name: "create_intake",
-          arguments: {
-            clientName: "Sonia Patel",
-            clientEmail: "sonia@lumencloud.dev",
-            practiceArea: "Corporate & Formation",
-            opposingParty: "None (Seed Financing)",
-            urgency: "high",
-            summary: "Delaware C-Corp formation and IP assignment before seed round.",
+      makeJsonRequest(
+        "http://localhost:3000/api/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: {
+            name: "create_intake",
+            arguments: {
+              clientName: "Sonia Patel",
+              clientEmail: "sonia@lumencloud.dev",
+              practiceArea: "Corporate & Formation",
+              opposingParty: "None (Seed Financing)",
+              urgency: "high",
+              summary: "Delaware C-Corp formation and IP assignment before seed round.",
+            },
           },
         },
-      })
+        authHeaders
+      )
     );
+    assert.equal(createCall.status, 200);
     const createPayload = await createCall.json();
     assert.equal(createPayload.result.isError, false);
+    assert.equal(
+      verifyOperationReceiptV2(createPayload.result.structuredContent.receipt).valid,
+      true
+    );
     const newIntakeId = createPayload.result.structuredContent.intake.id;
 
-    // run_conflict_check
+    // Authenticated run_conflict_check
     const checkCall = await mcpPost(
-      makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
-        jsonrpc: "2.0",
-        id: 12,
-        method: "tools/call",
-        params: {
-          name: "run_conflict_check",
-          arguments: { intakeId: newIntakeId },
+      makeJsonRequest(
+        "http://localhost:3000/api/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 12,
+          method: "tools/call",
+          params: {
+            name: "run_conflict_check",
+            arguments: { intakeId: newIntakeId },
+          },
         },
-      })
+        authHeaders
+      )
     );
     const checkPayload = await checkCall.json();
     assert.equal(checkPayload.result.isError, false);
     assert.equal(checkPayload.result.structuredContent.conflictCheck.status, "clear");
+    assert.equal(
+      verifyOperationReceiptV2(checkPayload.result.structuredContent.receipt).valid,
+      true
+    );
 
-    // queue_engagement_letter -> MUST queue into pending_approval
+    // Authenticated queue_engagement_letter -> MUST queue into pending_approval
     const queueCall = await mcpPost(
-      makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
-        jsonrpc: "2.0",
-        id: 13,
-        method: "tools/call",
-        params: {
-          name: "queue_engagement_letter",
-          arguments: { intakeId: newIntakeId },
+      makeJsonRequest(
+        "http://localhost:3000/api/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 13,
+          method: "tools/call",
+          params: {
+            name: "queue_engagement_letter",
+            arguments: { intakeId: newIntakeId },
+          },
         },
-      })
+        authHeaders
+      )
     );
     const queuePayload = await queueCall.json();
     assert.equal(queuePayload.result.isError, false);
@@ -308,12 +549,35 @@ describe("MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
       queuePayload.result.structuredContent.approval.status,
       "pending_approval"
     );
+    assert.equal(
+      verifyOperationReceiptV2(queuePayload.result.structuredContent.receipt).valid,
+      true
+    );
+
+    // Explicit AMOS_DEMO_MODE=1 sandbox write works and tags demo: true
+    process.env.AMOS_DEMO_MODE = "1";
+    const demoWrite = await mcpPost(
+      makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
+        jsonrpc: "2.0",
+        id: 14,
+        method: "tools/call",
+        params: {
+          name: "queue_engagement_letter",
+          arguments: { intakeId: "int-103" },
+        },
+      })
+    );
+    assert.equal(demoWrite.status, 200);
+    const demoWriteJson = await demoWrite.json();
+    assert.equal(demoWriteJson.result.isError, false);
+    assert.equal(demoWriteJson.result.structuredContent.demo, true);
+    delete process.env.AMOS_DEMO_MODE;
 
     // Unknown method returns -32601
     const errCall = await mcpPost(
       makeJsonRequest("http://localhost:3000/api/mcp", "POST", {
         jsonrpc: "2.0",
-        id: 14,
+        id: 15,
         method: "unknown/method",
       })
     );

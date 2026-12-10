@@ -96,6 +96,14 @@ export default function RecoveryDesk({
     message: string;
   } | null>(null);
 
+  function getErrorMessage(data: { error?: string | { message?: string } }, fallback: string): string {
+    if (typeof data.error === "string" && data.error) return data.error;
+    if (data.error && typeof data.error === "object" && typeof data.error.message === "string") {
+      return data.error.message;
+    }
+    return fallback;
+  }
+
   function showToast(tone: "success" | "info" | "error", message: string) {
     setToast({ tone, message });
     setTimeout(() => {
@@ -129,7 +137,7 @@ export default function RecoveryDesk({
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || "Unable to create record.");
+      throw new Error(getErrorMessage(data, "Unable to create record."));
     }
     setSnapshot(data.snapshot);
     showToast(
@@ -148,7 +156,7 @@ export default function RecoveryDesk({
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast("error", data.error || "Failed to draft recovery nudge.");
+        showToast("error", getErrorMessage(data, "Failed to draft recovery nudge."));
         return;
       }
       setSnapshot(data.snapshot);
@@ -171,7 +179,7 @@ export default function RecoveryDesk({
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast("error", data.error || "Failed to approve nudge.");
+        showToast("error", getErrorMessage(data, "Failed to approve nudge."));
         return;
       }
       setSnapshot(data.snapshot);
@@ -202,7 +210,7 @@ export default function RecoveryDesk({
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast("error", data.error || "Failed to save draft edit.");
+        showToast("error", getErrorMessage(data, "Failed to save draft edit."));
         return;
       }
       setSnapshot(data.snapshot);
@@ -222,7 +230,7 @@ export default function RecoveryDesk({
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast("error", data.error || "Failed to reject draft.");
+        showToast("error", getErrorMessage(data, "Failed to reject draft."));
         return;
       }
       setSnapshot(data.snapshot);
@@ -242,7 +250,7 @@ export default function RecoveryDesk({
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast("error", data.error || "Failed to mark recovered.");
+        showToast("error", getErrorMessage(data, "Failed to mark recovered."));
         return;
       }
       setSnapshot(data.snapshot);

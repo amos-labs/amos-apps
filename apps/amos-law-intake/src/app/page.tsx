@@ -1,11 +1,12 @@
 import { getStripeCheckoutUrl } from "../lib/config.ts";
+import { DEMO_ORG_ID } from "../lib/amos.ts";
 import { getDashboardSnapshot } from "../lib/store.ts";
 import { LawIntakeDashboard } from "../components/LawIntakeDashboard.tsx";
 
 export const dynamic = "force-dynamic";
 
-export default function HomePage() {
-  const snapshot = getDashboardSnapshot();
+export default async function HomePage() {
+  const snapshot = await getDashboardSnapshot(DEMO_ORG_ID);
   const stripeCheckoutUrl = getStripeCheckoutUrl();
 
   return (
