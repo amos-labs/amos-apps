@@ -107,7 +107,13 @@ export function canonicalJson(value: unknown): string {
   if (value === null || value === undefined) {
     return "null";
   }
-  if (typeof value === "boolean" || typeof value === "number") {
+  if (typeof value === "boolean") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new Error("canonicalJson cannot serialize non-finite number");
+    }
     return JSON.stringify(value);
   }
   if (typeof value === "string") {
@@ -248,6 +254,38 @@ export function verifyOperationReceiptV2(receipt: OperationReceiptV2): {
   errors: string[];
 } {
   const errors: string[] = [];
+
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+    return {
+      valid: false,
+      errors: ["Receipt must be a non-null object"],
+    };
+  }
+
+  if (
+    typeof receipt.inputs_digest !== "string" ||
+    !/^sha256:[0-9a-f]{64}$/.test(receipt.inputs_digest)
+  ) {
+    errors.push(
+      "receipt.inputs_digest must be 'sha256:' followed by 64 lowercase hex characters"
+    );
+  }
+  if (
+    typeof receipt.outputs_digest !== "string" ||
+    !/^sha256:[0-9a-f]{64}$/.test(receipt.outputs_digest)
+  ) {
+    errors.push(
+      "receipt.outputs_digest must be 'sha256:' followed by 64 lowercase hex characters"
+    );
+  }
+
+  if (!Array.isArray(receipt.validation)) {
+    errors.push("receipt.validation must be an array of validation checks");
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
 
   if (receipt.receipt_version !== "2") {
     errors.push(`Expected receipt_version '2', got '${String(receipt.receipt_version)}'`);
@@ -444,8 +482,16 @@ export async function listReceipts(
   orgId: string,
   opts: { limit?: number; offset?: number; operation?: string } = {}
 ): Promise<OperationReceiptV2[]> {
-  const limit = Math.max(1, Math.min(500, opts.limit ?? 50));
-  const offset = Math.max(0, opts.offset ?? 0);
+  const rawLimit = opts.limit;
+  const limit =
+    Number.isFinite(rawLimit) && (rawLimit as number) > 0
+      ? Math.min(500, Math.floor(rawLimit as number))
+      : 50;
+  const rawOffset = opts.offset;
+  const offset =
+    Number.isFinite(rawOffset) && (rawOffset as number) > 0
+      ? Math.floor(rawOffset as number)
+      : 0;
 
   return db.withOrg(orgId, async (ctx) => {
     if (ctx.storageMode === "postgres") {

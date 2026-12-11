@@ -98,6 +98,15 @@ function jsonRpcResult(id: string | number | null, result: unknown, status = 200
   );
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
 function jsonRpcError(
   id: string | number | null,
   code: number,
@@ -186,16 +195,26 @@ export function createMcpHandler(config: CreateMcpHandlerOptions): McpHandler {
   }
 
   async function POST(request: Request): Promise<Response> {
-    let payload: JsonRpcRequest;
+    let rawPayload: unknown;
     try {
-      payload = (await request.json()) as JsonRpcRequest;
+      rawPayload = await request.json();
     } catch {
       return jsonRpcError(null, -32700, "Parse error: invalid JSON body", 400);
     }
 
+    if (!isPlainObject(rawPayload)) {
+      return jsonRpcError(
+        null,
+        -32600,
+        "Invalid Request: JSON-RPC payload must be a JSON object",
+        400
+      );
+    }
+
+    const payload = rawPayload as JsonRpcRequest;
     const id = payload?.id ?? null;
 
-    if (!payload || payload.jsonrpc !== "2.0" || typeof payload.method !== "string") {
+    if (payload.jsonrpc !== "2.0" || typeof payload.method !== "string") {
       return jsonRpcError(
         id,
         -32600,
@@ -204,6 +223,47 @@ export function createMcpHandler(config: CreateMcpHandlerOptions): McpHandler {
       );
     }
 
+    if (payload.params !== undefined && payload.params !== null && !isPlainObject(payload.params)) {
+      return jsonRpcError(
+        id,
+        -32602,
+        "Invalid params: JSON-RPC params must be a JSON object",
+        400
+      );
+    }
+
+    if (
+      payload.method === "tools/call" &&
+      isPlainObject(payload.params) &&
+      payload.params.arguments !== undefined &&
+      payload.params.arguments !== null &&
+      !isPlainObject(payload.params.arguments)
+    ) {
+      return jsonRpcError(
+        id,
+        -32602,
+        "Invalid params: 'arguments' must be a JSON object",
+        400
+      );
+    }
+
+    try {
+      return await dispatch(request, payload, id);
+    } catch {
+      return jsonRpcError(
+        id,
+        -32603,
+        "Internal MCP server error",
+        500
+      );
+    }
+  }
+
+  async function dispatch(
+    request: Request,
+    payload: JsonRpcRequest,
+    id: string | number | null
+  ): Promise<Response> {
     switch (payload.method) {
       case "initialize": {
         return jsonRpcResult(id, {
@@ -307,8 +367,7 @@ export function createMcpHandler(config: CreateMcpHandlerOptions): McpHandler {
         );
 
         let toolResult: unknown;
-        let executionError: string | null = null;
-
+        let executionFailed = false;
         try {
           toolResult = await tool.handler(args, {
             identity,
@@ -316,8 +375,8 @@ export function createMcpHandler(config: CreateMcpHandlerOptions): McpHandler {
             request,
             demo: isDemo,
           });
-        } catch (err) {
-          executionError = err instanceof Error ? err.message : "Tool execution failed";
+        } catch {
+          executionFailed = true;
         }
 
         let receipt: OperationReceiptV2 | undefined;
@@ -345,9 +404,9 @@ export function createMcpHandler(config: CreateMcpHandlerOptions): McpHandler {
               : []),
             {
               id: "tool_execution",
-              status: executionError ? "failed" : "passed",
-              detail: executionError
-                ? `error=${executionError}`
+              status: executionFailed ? "failed" : "passed",
+              detail: executionFailed
+                ? `tool=${toolName} execution failed`
                 : `tool=${toolName} completed cleanly`,
             },
           ];
@@ -368,9 +427,9 @@ export function createMcpHandler(config: CreateMcpHandlerOptions): McpHandler {
               tool: toolName,
               arguments: args,
             },
-            outputs: executionError ? { error: executionError } : toolResult ?? null,
-            resultSummary: executionError
-              ? `MCP tool '${toolName}' failed: ${executionError}`
+            outputs: executionFailed ? null : toolResult ?? null,
+            resultSummary: executionFailed
+              ? `MCP tool '${toolName}' failed during execution`
               : `MCP tool '${toolName}' succeeded`,
             metadata: {
               app_slug: appSlug,
@@ -385,17 +444,8 @@ export function createMcpHandler(config: CreateMcpHandlerOptions): McpHandler {
           }
         }
 
-        if (executionError) {
-          const errPayload: Record<string, unknown> = {
-            error: executionError,
-            ...(receipt ? { receipt } : {}),
-            ...(isDemo ? { demo: true } : {}),
-          };
-          return jsonRpcResult(id, {
-            content: [{ type: "text", text: JSON.stringify(errPayload, null, 2) }],
-            structuredContent: errPayload,
-            isError: true,
-          });
+        if (executionFailed) {
+          return jsonRpcError(id, -32603, "Internal MCP server error", 500);
         }
 
         const structured: Record<string, unknown> =

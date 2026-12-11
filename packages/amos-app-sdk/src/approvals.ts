@@ -518,6 +518,10 @@ export async function resolveApprovalRequest(
     );
   }
 
+  if (existing.expires_at && Date.parse(existing.expires_at) <= Date.now()) {
+    throw new Error("Approval request has expired");
+  }
+
   const initialDraft = structuredClone(existing.initial_payload ?? existing.payload ?? {});
   const initialPayloadDigest = existing.initial_payload_digest
     ? existing.initial_payload_digest.replace(/^sha256:/, "")
@@ -637,7 +641,7 @@ export async function resolveApprovalRequest(
 
   await db.withOrg(orgId, async (ctx) => {
     if (ctx.storageMode === "postgres") {
-      await ctx.query(
+      const updateRes = await ctx.query<{ rowCount: number | null }>(
         `UPDATE amos_approval_queue
          SET status = $1,
              decision_actor = $2,
@@ -665,6 +669,9 @@ export async function resolveApprovalRequest(
           JSON.stringify(updated.cited_procedures),
         ]
       );
+      if ((updateRes.rowCount ?? 0) === 0) {
+        throw new Error("Approval request was already resolved");
+      }
     } else {
       await ctx.putRecord("amos_approval_queue", updated.id, updated);
       await ctx.appendNdjson("approval-feedback-signals", feedbackSignal);
@@ -784,8 +791,16 @@ export async function listApprovalRequests(
   orgId: string,
   opts: { status?: ApprovalStatus; limit?: number; offset?: number } = {}
 ): Promise<ApprovalRequestRecord[]> {
-  const limit = Math.max(1, Math.min(500, opts.limit ?? 50));
-  const offset = Math.max(0, opts.offset ?? 0);
+  const rawLimit = opts.limit;
+  const limit =
+    Number.isFinite(rawLimit) && (rawLimit as number) > 0
+      ? Math.min(500, Math.floor(rawLimit as number))
+      : 50;
+  const rawOffset = opts.offset;
+  const offset =
+    Number.isFinite(rawOffset) && (rawOffset as number) > 0
+      ? Math.floor(rawOffset as number)
+      : 0;
 
   return db.withOrg(orgId, async (ctx) => {
     if (ctx.storageMode === "postgres") {

@@ -16,6 +16,7 @@ export {
   AmosAuthError,
   DEFAULT_AMOS_JWKS_URL,
   DEFAULT_JWKS_CACHE_TTL_MS,
+  DEFAULT_JWKS_TIMEOUT_MS,
   clearJwksCache,
   requireEntitlement,
   requireScopes,

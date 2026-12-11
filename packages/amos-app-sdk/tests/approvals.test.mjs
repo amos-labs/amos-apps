@@ -240,3 +240,106 @@ test("approvals work in PostgreSQL mode with org-scoped FORCE RLS transactions",
     )
   );
 });
+
+test("expired approvals are rejected; PostgreSQL resolve requires rowCount > 0; limit/offset NaN falls back to defaults", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "amos-sdk-approvals-expiry-"));
+  try {
+    const db = createAmosDb({ fallbackFilePath: path.join(tmpDir, "store.json") });
+    await db.ensureSchema();
+
+    // 1) Expired approval cannot be resolved.
+    const { approval } = await createApprovalRequest(db, {
+      orgId: "org_expiry",
+      appSlug: "amos-invoice-recovery",
+      title: "Expired refund request",
+      summary: "Refund arrived too late",
+      actionType: "refund.issue",
+      requestedBy: "agent",
+      payload: { amount: 10 },
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    await assert.rejects(
+      resolveApprovalRequest(db, approval.id, "approve", "reviewer@x.com", "too late", {
+        orgId: "org_expiry",
+      }),
+      /Approval request has expired/
+    );
+
+    // 2) limit/offset NaN falls back to safe defaults (50/0).
+    for (let i = 0; i < 5; i += 1) {
+      await createApprovalRequest(db, {
+        orgId: "org_expiry",
+        appSlug: "amos-invoice-recovery",
+        title: `Task ${i}`,
+        summary: `Task ${i} summary`,
+        actionType: "email.send",
+        requestedBy: "agent",
+        payload: { i },
+      });
+    }
+    const listNaN = await listApprovalRequests(db, "org_expiry", { limit: Number.NaN, offset: Number.NaN });
+    const listDefault = await listApprovalRequests(db, "org_expiry", {});
+    const listExplicit = await listApprovalRequests(db, "org_expiry", { limit: 50, offset: 0 });
+    assert.ok(Array.isArray(listNaN));
+    assert.deepEqual(listNaN, listDefault);
+    assert.deepEqual(listNaN, listExplicit);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3) PostgreSQL mode: conditional UPDATE resolving 0 rows must throw and emit no receipt.
+  const queries = [];
+  let updates = 0;
+  const mockClient = {
+    async query(text) {
+      queries.push({ text });
+      if (/UPDATE amos_approval_queue/.test(text)) {
+        updates += 1;
+        return { rows: [], rowCount: 0 }; // already resolved concurrently
+      }
+      if (/SELECT \* FROM amos_approval_queue/.test(text)) {
+        return {
+          rows: [
+            {
+              id: "apr_race_01",
+              org_id: "org_zero",
+              tenant_id: null,
+              app_slug: "amos-invoice-recovery",
+              title: "Raced approval",
+              summary: "Concurrent resolution",
+              action_type: "recovery_nudge",
+              scope_classification: "data_modifying",
+              requested_by: "agent",
+              target_ref: null,
+              payload: { ok: true },
+              payload_digest: "sha256:abc",
+              guardrails: ["human_approval_gate"],
+              status: "pending",
+              receipt_id: "rcp_race_01",
+              created_at: new Date(Date.now() - 1000).toISOString(),
+              updated_at: new Date(Date.now() - 1000).toISOString(),
+              expires_at: null,
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const mockPool = {
+    async connect() { return mockClient; },
+    async query(text) { queries.push({ text }); return { rows: [], rowCount: 1 }; },
+    async end() {},
+  };
+  const pgDb = createAmosDb({ pool: mockPool });
+
+  await assert.rejects(
+    resolveApprovalRequest(pgDb, "apr_race_01", "approve", "reviewer@x.com", "ok", { orgId: "org_zero" }),
+    /Approval request was already resolved/
+  );
+  assert.equal(updates, 1, "conditional UPDATE should run exactly once");
+  const wroteReceipt = queries.some((q) => /INSERT INTO amos_operation_receipts/.test(q.text));
+  assert.equal(wroteReceipt, false, "no receipt is emitted when the conditional UPDATE resolves 0 rows");
+});
