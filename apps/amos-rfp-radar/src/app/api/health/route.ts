@@ -17,7 +17,7 @@ export async function GET(request?: Request): Promise<Response> {
     await ensureAppSchema();
     const session =
       request === undefined
-        ? { mode: "sandbox" as const }
+        ? { mode: "sandbox" as const, setCookieHeader: null }
         : await resolveRequestSession(request);
     const payload = await getDb().health({
       service: APP_SLUG,
