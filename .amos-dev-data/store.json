@@ -1,0 +1,1150 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-11T19:16:00.005Z",
+  "orgs": {
+    "org_starter_test": {
+      "amos_approval_queue": {
+        "apr_a410ef154a424041b7262fd8f50519fb": {
+          "id": "apr_a410ef154a424041b7262fd8f50519fb",
+          "data": {
+            "id": "apr_a410ef154a424041b7262fd8f50519fb",
+            "org_id": "org_starter_test",
+            "tenant_id": "org_starter_test",
+            "app_slug": "__APP_SLUG__",
+            "title": "Send Proposal",
+            "summary": "Send customer proposal PDF",
+            "action_type": "send_proposal",
+            "scope_classification": "data_modifying",
+            "requested_by": "founder@starter.test",
+            "target_ref": null,
+            "payload": {},
+            "payload_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "initial_payload": {},
+            "initial_payload_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "was_edited": false,
+            "cited_procedures": [],
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "status": "approved",
+            "decision_actor": "founder@starter.test",
+            "decision_rationale": "Verified pricing and scope.",
+            "decision_at": "2026-12-11T19:15:10.667Z",
+            "receipt_id": "rcpt_cc0eb8251a8f43b6918e1c3a7c20c973",
+            "platform_inbox_id": null,
+            "created_at": "2026-12-11T19:15:10.664Z",
+            "updated_at": "2026-12-11T19:15:10.667Z",
+            "expires_at": null
+          },
+          "createdAt": "2026-12-11T19:15:10.665Z",
+          "updatedAt": "2026-12-11T19:15:10.667Z"
+        },
+        "apr_1cdedc33ed08424ca38f56d705f5b42b": {
+          "id": "apr_1cdedc33ed08424ca38f56d705f5b42b",
+          "data": {
+            "id": "apr_1cdedc33ed08424ca38f56d705f5b42b",
+            "org_id": "org_starter_test",
+            "tenant_id": "org_starter_test",
+            "app_slug": "__APP_SLUG__",
+            "title": "Send Proposal",
+            "summary": "Send customer proposal PDF",
+            "action_type": "send_proposal",
+            "scope_classification": "data_modifying",
+            "requested_by": "founder@starter.test",
+            "target_ref": null,
+            "payload": {},
+            "payload_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "initial_payload": {},
+            "initial_payload_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "was_edited": false,
+            "cited_procedures": [],
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "status": "approved",
+            "decision_actor": "founder@starter.test",
+            "decision_rationale": "Verified pricing and scope.",
+            "decision_at": "2026-12-11T19:15:14.742Z",
+            "receipt_id": "rcpt_6aa7b77edfd2434b97e7f16bdc6c2862",
+            "platform_inbox_id": null,
+            "created_at": "2026-12-11T19:15:14.739Z",
+            "updated_at": "2026-12-11T19:15:14.742Z",
+            "expires_at": null
+          },
+          "createdAt": "2026-12-11T19:15:14.740Z",
+          "updatedAt": "2026-12-11T19:15:14.743Z"
+        },
+        "apr_078ae51b268d4314aa47386f77953c0b": {
+          "id": "apr_078ae51b268d4314aa47386f77953c0b",
+          "data": {
+            "id": "apr_078ae51b268d4314aa47386f77953c0b",
+            "org_id": "org_starter_test",
+            "tenant_id": "org_starter_test",
+            "app_slug": "__APP_SLUG__",
+            "title": "Send Proposal",
+            "summary": "Send customer proposal PDF",
+            "action_type": "send_proposal",
+            "scope_classification": "data_modifying",
+            "requested_by": "founder@starter.test",
+            "target_ref": null,
+            "payload": {},
+            "payload_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "initial_payload": {},
+            "initial_payload_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "was_edited": false,
+            "cited_procedures": [],
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "status": "approved",
+            "decision_actor": "founder@starter.test",
+            "decision_rationale": "Verified pricing and scope.",
+            "decision_at": "2026-12-11T19:15:35.534Z",
+            "receipt_id": "rcpt_63c76d8f811a4686b7663313d5f115dc",
+            "platform_inbox_id": null,
+            "created_at": "2026-12-11T19:15:35.531Z",
+            "updated_at": "2026-12-11T19:15:35.534Z",
+            "expires_at": null
+          },
+          "createdAt": "2026-12-11T19:15:35.532Z",
+          "updatedAt": "2026-12-11T19:15:35.535Z"
+        },
+        "apr_354351fd8ad546558ed869a07a49e528": {
+          "id": "apr_354351fd8ad546558ed869a07a49e528",
+          "data": {
+            "id": "apr_354351fd8ad546558ed869a07a49e528",
+            "org_id": "org_starter_test",
+            "tenant_id": "org_starter_test",
+            "app_slug": "__APP_SLUG__",
+            "title": "Send Proposal",
+            "summary": "Send customer proposal PDF",
+            "action_type": "send_proposal",
+            "scope_classification": "data_modifying",
+            "requested_by": "founder@starter.test",
+            "target_ref": null,
+            "payload": {},
+            "payload_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "initial_payload": {},
+            "initial_payload_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "was_edited": false,
+            "cited_procedures": [],
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "status": "approved",
+            "decision_actor": "founder@starter.test",
+            "decision_rationale": "Verified pricing and scope.",
+            "decision_at": "2026-12-11T19:15:39.796Z",
+            "receipt_id": "rcpt_dd676837e16e4faf84bd9c37bf1667c9",
+            "platform_inbox_id": null,
+            "created_at": "2026-12-11T19:15:39.793Z",
+            "updated_at": "2026-12-11T19:15:39.796Z",
+            "expires_at": null
+          },
+          "createdAt": "2026-12-11T19:15:39.794Z",
+          "updatedAt": "2026-12-11T19:15:39.797Z"
+        },
+        "apr_b7f23eb6bb1e44b8a6d6a662534faded": {
+          "id": "apr_b7f23eb6bb1e44b8a6d6a662534faded",
+          "data": {
+            "id": "apr_b7f23eb6bb1e44b8a6d6a662534faded",
+            "org_id": "org_starter_test",
+            "tenant_id": "org_starter_test",
+            "app_slug": "__APP_SLUG__",
+            "title": "Send Proposal",
+            "summary": "Send customer proposal PDF",
+            "action_type": "send_proposal",
+            "scope_classification": "data_modifying",
+            "requested_by": "founder@starter.test",
+            "target_ref": null,
+            "payload": {},
+            "payload_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "initial_payload": {},
+            "initial_payload_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "was_edited": false,
+            "cited_procedures": [],
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "status": "approved",
+            "decision_actor": "founder@starter.test",
+            "decision_rationale": "Verified pricing and scope.",
+            "decision_at": "2026-12-11T19:15:59.999Z",
+            "receipt_id": "rcpt_f8585e0577c741499147b10e82fa23fb",
+            "platform_inbox_id": null,
+            "created_at": "2026-12-11T19:15:59.995Z",
+            "updated_at": "2026-12-11T19:15:59.999Z",
+            "expires_at": null
+          },
+          "createdAt": "2026-12-11T19:15:59.996Z",
+          "updatedAt": "2026-12-11T19:16:00.000Z"
+        }
+      },
+      "amos_operation_receipts": {
+        "rcpt_c0ebcca2739f4ed5a670a8b8279e15ee": {
+          "id": "rcpt_c0ebcca2739f4ed5a670a8b8279e15ee",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_c0ebcca2739f4ed5a670a8b8279e15ee",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.requested",
+            "intent": {
+              "summary": "Queued approval 'Send Proposal' (send_proposal) for human review",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "approval_gate_enforced",
+                "status": "passed",
+                "detail": "Action 'send_proposal' parked in pending approval queue (apr_a410ef154a424041b7262fd8f50519fb)"
+              },
+              {
+                "id": "payload_digest_recorded",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:bb1e6882b9910fcbffb662228ad23bfba5fb024076be03bdb278d20cb822c429",
+            "outputs_digest": "sha256:117656032c216ff3ada9222f93722b3f4a5989e686238ce032eb3f17c502b790",
+            "result_summary": "Approval apr_a410ef154a424041b7262fd8f50519fb queued (pending human review)",
+            "created_at": "2026-12-11T19:15:10.664Z",
+            "receipt_hash": "586432db9f7fd6dd15adbcadb0b33772d4f018b8122c22205b2fc5d660782e9f"
+          },
+          "createdAt": "2026-12-11T19:15:10.665Z",
+          "updatedAt": "2026-12-11T19:15:10.665Z"
+        },
+        "rcpt_761bffb9050749b8ba8af983472b9cad": {
+          "id": "rcpt_761bffb9050749b8ba8af983472b9cad",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_761bffb9050749b8ba8af983472b9cad",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "mcp.tools.call.queue_external_action",
+            "intent": {
+              "summary": "MCP write tool 'queue_external_action' invoked on __APP_SLUG__",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "mcp_jsonrpc_2_0",
+              "authenticated_write",
+              "entitlement:app.access",
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "identity_verified",
+                "status": "passed",
+                "detail": "authMode=shared_secret; actor=user_founder; org=org_starter_test"
+              },
+              {
+                "id": "entitlement_enforced",
+                "status": "passed",
+                "detail": "entitlement=app.access; demo=false"
+              },
+              {
+                "id": "tool_execution",
+                "status": "passed",
+                "detail": "tool=queue_external_action completed cleanly"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:8083e2398bcb61b057908ab4e0f1c7c19622e45010d6d6187a0ca39af1ca3e92",
+            "outputs_digest": "sha256:7ceb1b97077e2e6b6b2a50fdbfd38a6b8b10ffcc94df22cafb94836b7b56c0dd",
+            "result_summary": "MCP tool 'queue_external_action' succeeded",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "app_version": "1.0.0",
+              "auth_mode": "shared_secret",
+              "demo": false
+            },
+            "created_at": "2026-12-11T19:15:10.666Z",
+            "receipt_hash": "09a4406b29959cad13f9a4870c3acf1caa15fb39895253f5c78af023776e5e49"
+          },
+          "createdAt": "2026-12-11T19:15:10.666Z",
+          "updatedAt": "2026-12-11T19:15:10.666Z"
+        },
+        "rcpt_cc0eb8251a8f43b6918e1c3a7c20c973": {
+          "id": "rcpt_cc0eb8251a8f43b6918e1c3a7c20c973",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_cc0eb8251a8f43b6918e1c3a7c20c973",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.approved",
+            "intent": {
+              "summary": "Human reviewer founder@starter.test approved 'Send Proposal' (send_proposal)",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch",
+              "human_decision_recorded"
+            ],
+            "validation": [
+              {
+                "id": "approval_exists_and_pending",
+                "status": "passed",
+                "detail": "Verified approval apr_a410ef154a424041b7262fd8f50519fb transitioned from pending -> approved"
+              },
+              {
+                "id": "human_decision_recorded",
+                "status": "passed",
+                "detail": "actor=founder@starter.test; decision=approved; was_edited=false; rationale=Verified pricing and scope."
+              },
+              {
+                "id": "payload_integrity_preserved",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:35cdfc5f1c89f51568a2ef5afe5d755d8b49bd673452a59eba190b7bc7894790",
+            "outputs_digest": "sha256:41a8a9d407c003831471d2e2a4d15c080efe23376c4afb116bd1843228c2fd38",
+            "result_summary": "Approval apr_a410ef154a424041b7262fd8f50519fb approved by founder@starter.test",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "action_type": "send_proposal",
+              "target_ref": null,
+              "was_edited": false
+            },
+            "created_at": "2026-12-11T19:15:10.667Z",
+            "receipt_hash": "02ea1033ab1da6c826e4eb2d81df5e589abab36ad60684e2615c905cd4fd3922"
+          },
+          "createdAt": "2026-12-11T19:15:10.667Z",
+          "updatedAt": "2026-12-11T19:15:10.667Z"
+        },
+        "rcpt_e03f95f2b7db49fa9da9d1315f137d4e": {
+          "id": "rcpt_e03f95f2b7db49fa9da9d1315f137d4e",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_e03f95f2b7db49fa9da9d1315f137d4e",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.requested",
+            "intent": {
+              "summary": "Queued approval 'Send Proposal' (send_proposal) for human review",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "approval_gate_enforced",
+                "status": "passed",
+                "detail": "Action 'send_proposal' parked in pending approval queue (apr_1cdedc33ed08424ca38f56d705f5b42b)"
+              },
+              {
+                "id": "payload_digest_recorded",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:bb1e6882b9910fcbffb662228ad23bfba5fb024076be03bdb278d20cb822c429",
+            "outputs_digest": "sha256:aef43d38f6a52a56bb973fe2c951eb31907ef7466b481ba10a3fc8b0017845eb",
+            "result_summary": "Approval apr_1cdedc33ed08424ca38f56d705f5b42b queued (pending human review)",
+            "created_at": "2026-12-11T19:15:14.739Z",
+            "receipt_hash": "4b3e1a895a7617496a2bbe272abf1e6b399c455836d834e248584d6801a40fca"
+          },
+          "createdAt": "2026-12-11T19:15:14.741Z",
+          "updatedAt": "2026-12-11T19:15:14.741Z"
+        },
+        "rcpt_31ec68241ae240ddacd1353eee59c19b": {
+          "id": "rcpt_31ec68241ae240ddacd1353eee59c19b",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_31ec68241ae240ddacd1353eee59c19b",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "mcp.tools.call.queue_external_action",
+            "intent": {
+              "summary": "MCP write tool 'queue_external_action' invoked on __APP_SLUG__",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "mcp_jsonrpc_2_0",
+              "authenticated_write",
+              "entitlement:app.access",
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "identity_verified",
+                "status": "passed",
+                "detail": "authMode=shared_secret; actor=user_founder; org=org_starter_test"
+              },
+              {
+                "id": "entitlement_enforced",
+                "status": "passed",
+                "detail": "entitlement=app.access; demo=false"
+              },
+              {
+                "id": "tool_execution",
+                "status": "passed",
+                "detail": "tool=queue_external_action completed cleanly"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:8083e2398bcb61b057908ab4e0f1c7c19622e45010d6d6187a0ca39af1ca3e92",
+            "outputs_digest": "sha256:468f41dc8ed72e660fdc749cfdb1d81a1ca725c74e2280d7a34ddafdaac786b7",
+            "result_summary": "MCP tool 'queue_external_action' succeeded",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "app_version": "1.0.0",
+              "auth_mode": "shared_secret",
+              "demo": false
+            },
+            "created_at": "2026-12-11T19:15:14.741Z",
+            "receipt_hash": "072bfa68b3340d6fa2b21a1d9a30ec6f7b57c13144fec91d94ff7a9ab33d9826"
+          },
+          "createdAt": "2026-12-11T19:15:14.741Z",
+          "updatedAt": "2026-12-11T19:15:14.741Z"
+        },
+        "rcpt_6aa7b77edfd2434b97e7f16bdc6c2862": {
+          "id": "rcpt_6aa7b77edfd2434b97e7f16bdc6c2862",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_6aa7b77edfd2434b97e7f16bdc6c2862",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.approved",
+            "intent": {
+              "summary": "Human reviewer founder@starter.test approved 'Send Proposal' (send_proposal)",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch",
+              "human_decision_recorded"
+            ],
+            "validation": [
+              {
+                "id": "approval_exists_and_pending",
+                "status": "passed",
+                "detail": "Verified approval apr_1cdedc33ed08424ca38f56d705f5b42b transitioned from pending -> approved"
+              },
+              {
+                "id": "human_decision_recorded",
+                "status": "passed",
+                "detail": "actor=founder@starter.test; decision=approved; was_edited=false; rationale=Verified pricing and scope."
+              },
+              {
+                "id": "payload_integrity_preserved",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:cc979e8cca3016739065e1308291b3a7570a2cd26de728d38c0ffd6d7476db9c",
+            "outputs_digest": "sha256:f56b2b4185fc4eb92b72003cf568b16bc0e33b7fbc4a584481f5c28163e013f7",
+            "result_summary": "Approval apr_1cdedc33ed08424ca38f56d705f5b42b approved by founder@starter.test",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "action_type": "send_proposal",
+              "target_ref": null,
+              "was_edited": false
+            },
+            "created_at": "2026-12-11T19:15:14.742Z",
+            "receipt_hash": "6e012cc7a9ba2f65e9f598bc209705b7317d0122605b33091e53f2caf490710e"
+          },
+          "createdAt": "2026-12-11T19:15:14.743Z",
+          "updatedAt": "2026-12-11T19:15:14.743Z"
+        },
+        "rcpt_3002ca94b3884645afd7df3dcad1d7a8": {
+          "id": "rcpt_3002ca94b3884645afd7df3dcad1d7a8",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_3002ca94b3884645afd7df3dcad1d7a8",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.requested",
+            "intent": {
+              "summary": "Queued approval 'Send Proposal' (send_proposal) for human review",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "approval_gate_enforced",
+                "status": "passed",
+                "detail": "Action 'send_proposal' parked in pending approval queue (apr_078ae51b268d4314aa47386f77953c0b)"
+              },
+              {
+                "id": "payload_digest_recorded",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:bb1e6882b9910fcbffb662228ad23bfba5fb024076be03bdb278d20cb822c429",
+            "outputs_digest": "sha256:04702f0e572b2b31c3aaa181e5eeccd13a4ae659bac80c1be3a5126947198256",
+            "result_summary": "Approval apr_078ae51b268d4314aa47386f77953c0b queued (pending human review)",
+            "created_at": "2026-12-11T19:15:35.531Z",
+            "receipt_hash": "ff59c6882570142d1ba88b966abf561da284687a0c01bcbbf9d518b47b47c791"
+          },
+          "createdAt": "2026-12-11T19:15:35.533Z",
+          "updatedAt": "2026-12-11T19:15:35.533Z"
+        },
+        "rcpt_5a8b44268bdc4e98a018011119e8b553": {
+          "id": "rcpt_5a8b44268bdc4e98a018011119e8b553",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_5a8b44268bdc4e98a018011119e8b553",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "mcp.tools.call.queue_external_action",
+            "intent": {
+              "summary": "MCP write tool 'queue_external_action' invoked on __APP_SLUG__",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "mcp_jsonrpc_2_0",
+              "authenticated_write",
+              "entitlement:app.access",
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "identity_verified",
+                "status": "passed",
+                "detail": "authMode=shared_secret; actor=user_founder; org=org_starter_test"
+              },
+              {
+                "id": "entitlement_enforced",
+                "status": "passed",
+                "detail": "entitlement=app.access; demo=false"
+              },
+              {
+                "id": "tool_execution",
+                "status": "passed",
+                "detail": "tool=queue_external_action completed cleanly"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:8083e2398bcb61b057908ab4e0f1c7c19622e45010d6d6187a0ca39af1ca3e92",
+            "outputs_digest": "sha256:3399869b51739edc4f278f77748e528e43583f0b101a92b10a4e09611a993bf7",
+            "result_summary": "MCP tool 'queue_external_action' succeeded",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "app_version": "1.0.0",
+              "auth_mode": "shared_secret",
+              "demo": false
+            },
+            "created_at": "2026-12-11T19:15:35.533Z",
+            "receipt_hash": "78bbad7d93db064305169495fb98afe1ee537578fe342ad6dafac6ba961b5a60"
+          },
+          "createdAt": "2026-12-11T19:15:35.533Z",
+          "updatedAt": "2026-12-11T19:15:35.533Z"
+        },
+        "rcpt_63c76d8f811a4686b7663313d5f115dc": {
+          "id": "rcpt_63c76d8f811a4686b7663313d5f115dc",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_63c76d8f811a4686b7663313d5f115dc",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.approved",
+            "intent": {
+              "summary": "Human reviewer founder@starter.test approved 'Send Proposal' (send_proposal)",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch",
+              "human_decision_recorded"
+            ],
+            "validation": [
+              {
+                "id": "approval_exists_and_pending",
+                "status": "passed",
+                "detail": "Verified approval apr_078ae51b268d4314aa47386f77953c0b transitioned from pending -> approved"
+              },
+              {
+                "id": "human_decision_recorded",
+                "status": "passed",
+                "detail": "actor=founder@starter.test; decision=approved; was_edited=false; rationale=Verified pricing and scope."
+              },
+              {
+                "id": "payload_integrity_preserved",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:b440d6b4c7120766b706233ffe94555ece089438c690de1162815d696338db80",
+            "outputs_digest": "sha256:88eb5fc78910214c41cdd075c60c8a2e6a19d0d4c48b522dce90996325650433",
+            "result_summary": "Approval apr_078ae51b268d4314aa47386f77953c0b approved by founder@starter.test",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "action_type": "send_proposal",
+              "target_ref": null,
+              "was_edited": false
+            },
+            "created_at": "2026-12-11T19:15:35.534Z",
+            "receipt_hash": "f31b68be94fc2e947eac2ae1bfaad2bb8f0f5cb2b89ecddfa89e678fb59aa2ee"
+          },
+          "createdAt": "2026-12-11T19:15:35.535Z",
+          "updatedAt": "2026-12-11T19:15:35.535Z"
+        },
+        "rcpt_9fc35c94547f408b91866405a5b2433c": {
+          "id": "rcpt_9fc35c94547f408b91866405a5b2433c",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_9fc35c94547f408b91866405a5b2433c",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.requested",
+            "intent": {
+              "summary": "Queued approval 'Send Proposal' (send_proposal) for human review",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "approval_gate_enforced",
+                "status": "passed",
+                "detail": "Action 'send_proposal' parked in pending approval queue (apr_354351fd8ad546558ed869a07a49e528)"
+              },
+              {
+                "id": "payload_digest_recorded",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:bb1e6882b9910fcbffb662228ad23bfba5fb024076be03bdb278d20cb822c429",
+            "outputs_digest": "sha256:2ab9fbb3610e509cf677ff9b3a4cb1e7379b12992ee97f5456da2743f48b4bf9",
+            "result_summary": "Approval apr_354351fd8ad546558ed869a07a49e528 queued (pending human review)",
+            "created_at": "2026-12-11T19:15:39.793Z",
+            "receipt_hash": "ac88c40b37d1269d2b7bb630064f1b8ade47c2f1fca289540c5f0c0152a1d56f"
+          },
+          "createdAt": "2026-12-11T19:15:39.795Z",
+          "updatedAt": "2026-12-11T19:15:39.795Z"
+        },
+        "rcpt_35566b05170d483dbe3f158686ad5652": {
+          "id": "rcpt_35566b05170d483dbe3f158686ad5652",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_35566b05170d483dbe3f158686ad5652",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "mcp.tools.call.queue_external_action",
+            "intent": {
+              "summary": "MCP write tool 'queue_external_action' invoked on __APP_SLUG__",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "mcp_jsonrpc_2_0",
+              "authenticated_write",
+              "entitlement:app.access",
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "identity_verified",
+                "status": "passed",
+                "detail": "authMode=shared_secret; actor=user_founder; org=org_starter_test"
+              },
+              {
+                "id": "entitlement_enforced",
+                "status": "passed",
+                "detail": "entitlement=app.access; demo=false"
+              },
+              {
+                "id": "tool_execution",
+                "status": "passed",
+                "detail": "tool=queue_external_action completed cleanly"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:8083e2398bcb61b057908ab4e0f1c7c19622e45010d6d6187a0ca39af1ca3e92",
+            "outputs_digest": "sha256:f9cb0dd536f7c003af568841f7259663fa8fb02d6e30d08d8bd55c3c0c597789",
+            "result_summary": "MCP tool 'queue_external_action' succeeded",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "app_version": "1.0.0",
+              "auth_mode": "shared_secret",
+              "demo": false
+            },
+            "created_at": "2026-12-11T19:15:39.795Z",
+            "receipt_hash": "040ccd9069b6f1d9c47884aa328ab31eeb779e83a7ba994b569997e5ff839026"
+          },
+          "createdAt": "2026-12-11T19:15:39.795Z",
+          "updatedAt": "2026-12-11T19:15:39.795Z"
+        },
+        "rcpt_dd676837e16e4faf84bd9c37bf1667c9": {
+          "id": "rcpt_dd676837e16e4faf84bd9c37bf1667c9",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_dd676837e16e4faf84bd9c37bf1667c9",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.approved",
+            "intent": {
+              "summary": "Human reviewer founder@starter.test approved 'Send Proposal' (send_proposal)",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch",
+              "human_decision_recorded"
+            ],
+            "validation": [
+              {
+                "id": "approval_exists_and_pending",
+                "status": "passed",
+                "detail": "Verified approval apr_354351fd8ad546558ed869a07a49e528 transitioned from pending -> approved"
+              },
+              {
+                "id": "human_decision_recorded",
+                "status": "passed",
+                "detail": "actor=founder@starter.test; decision=approved; was_edited=false; rationale=Verified pricing and scope."
+              },
+              {
+                "id": "payload_integrity_preserved",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:215f1088418e156250029408f7d809afabcaf62c5ebcdd4e4d1b4f7afb01965b",
+            "outputs_digest": "sha256:21e45aa9e100a198b7f668d025ed89ad77545d3a6b3e4f544dc751aae94250ae",
+            "result_summary": "Approval apr_354351fd8ad546558ed869a07a49e528 approved by founder@starter.test",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "action_type": "send_proposal",
+              "target_ref": null,
+              "was_edited": false
+            },
+            "created_at": "2026-12-11T19:15:39.796Z",
+            "receipt_hash": "633642132d5d62116c9565eb53db60bfde4c51e89f615c121842a35e0df4f27b"
+          },
+          "createdAt": "2026-12-11T19:15:39.797Z",
+          "updatedAt": "2026-12-11T19:15:39.797Z"
+        },
+        "rcpt_f91b4056ff48433dac3ca2f0b5af7a93": {
+          "id": "rcpt_f91b4056ff48433dac3ca2f0b5af7a93",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_f91b4056ff48433dac3ca2f0b5af7a93",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.requested",
+            "intent": {
+              "summary": "Queued approval 'Send Proposal' (send_proposal) for human review",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "approval_gate_enforced",
+                "status": "passed",
+                "detail": "Action 'send_proposal' parked in pending approval queue (apr_b7f23eb6bb1e44b8a6d6a662534faded)"
+              },
+              {
+                "id": "payload_digest_recorded",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:bb1e6882b9910fcbffb662228ad23bfba5fb024076be03bdb278d20cb822c429",
+            "outputs_digest": "sha256:9373ccfb1af51457e84f40fd396165dfece468e1f0838e3f72de08b8db0208d2",
+            "result_summary": "Approval apr_b7f23eb6bb1e44b8a6d6a662534faded queued (pending human review)",
+            "created_at": "2026-12-11T19:15:59.995Z",
+            "receipt_hash": "17a027f0661c56a79aa5e6919601392db3ad82700406d01f247355d3fddfb8c3"
+          },
+          "createdAt": "2026-12-11T19:15:59.997Z",
+          "updatedAt": "2026-12-11T19:15:59.997Z"
+        },
+        "rcpt_2c2446196f1d4ca38b6d64d9c01798e1": {
+          "id": "rcpt_2c2446196f1d4ca38b6d64d9c01798e1",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_2c2446196f1d4ca38b6d64d9c01798e1",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "mcp.tools.call.queue_external_action",
+            "intent": {
+              "summary": "MCP write tool 'queue_external_action' invoked on __APP_SLUG__",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "mcp_jsonrpc_2_0",
+              "authenticated_write",
+              "entitlement:app.access",
+              "human_approval_gate",
+              "no_auto_external_dispatch"
+            ],
+            "validation": [
+              {
+                "id": "identity_verified",
+                "status": "passed",
+                "detail": "authMode=shared_secret; actor=user_founder; org=org_starter_test"
+              },
+              {
+                "id": "entitlement_enforced",
+                "status": "passed",
+                "detail": "entitlement=app.access; demo=false"
+              },
+              {
+                "id": "tool_execution",
+                "status": "passed",
+                "detail": "tool=queue_external_action completed cleanly"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:8083e2398bcb61b057908ab4e0f1c7c19622e45010d6d6187a0ca39af1ca3e92",
+            "outputs_digest": "sha256:2da4db9e290bc0cea4e3555b2208a1fa4c5800af11f9d675d97e7a08cd5dbef0",
+            "result_summary": "MCP tool 'queue_external_action' succeeded",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "app_version": "1.0.0",
+              "auth_mode": "shared_secret",
+              "demo": false
+            },
+            "created_at": "2026-12-11T19:15:59.998Z",
+            "receipt_hash": "caade956df7dd1859cf1da1768e1a3779600b184592304d48794e47bdceef412"
+          },
+          "createdAt": "2026-12-11T19:15:59.998Z",
+          "updatedAt": "2026-12-11T19:15:59.998Z"
+        },
+        "rcpt_f8585e0577c741499147b10e82fa23fb": {
+          "id": "rcpt_f8585e0577c741499147b10e82fa23fb",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_f8585e0577c741499147b10e82fa23fb",
+            "tenant_id": "org_starter_test",
+            "org_id": "org_starter_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.approved",
+            "intent": {
+              "summary": "Human reviewer founder@starter.test approved 'Send Proposal' (send_proposal)",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate",
+              "no_auto_external_dispatch",
+              "human_decision_recorded"
+            ],
+            "validation": [
+              {
+                "id": "approval_exists_and_pending",
+                "status": "passed",
+                "detail": "Verified approval apr_b7f23eb6bb1e44b8a6d6a662534faded transitioned from pending -> approved"
+              },
+              {
+                "id": "human_decision_recorded",
+                "status": "passed",
+                "detail": "actor=founder@starter.test; decision=approved; was_edited=false; rationale=Verified pricing and scope."
+              },
+              {
+                "id": "payload_integrity_preserved",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:43f2bcb8867823bed7eb77595bcf70e8c5f082255d3129980dbf98ec4470e322",
+            "outputs_digest": "sha256:d73e914d69ebfa6ed915476b9fca5369037539f77687a682c2dff41eeff1bf2f",
+            "result_summary": "Approval apr_b7f23eb6bb1e44b8a6d6a662534faded approved by founder@starter.test",
+            "metadata": {
+              "app_slug": "__APP_SLUG__",
+              "action_type": "send_proposal",
+              "target_ref": null,
+              "was_edited": false
+            },
+            "created_at": "2026-12-11T19:15:59.999Z",
+            "receipt_hash": "5518cec51a84a334a72f8198e66a5c62d83da0b35a8483ffd10aecf80220debf"
+          },
+          "createdAt": "2026-12-11T19:16:00.000Z",
+          "updatedAt": "2026-12-11T19:16:00.000Z"
+        }
+      }
+    },
+    "org_starter_decision_test": {
+      "amos_approval_queue": {
+        "apr_d3d84799ad834d2d8305eeaf80c426f7": {
+          "id": "apr_d3d84799ad834d2d8305eeaf80c426f7",
+          "data": {
+            "id": "apr_d3d84799ad834d2d8305eeaf80c426f7",
+            "org_id": "org_starter_decision_test",
+            "tenant_id": "org_starter_decision_test",
+            "app_slug": "__APP_SLUG__",
+            "title": "T",
+            "summary": "S",
+            "action_type": "send_email",
+            "scope_classification": "data_modifying",
+            "requested_by": "founder@starter.test",
+            "target_ref": null,
+            "payload": {},
+            "payload_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "initial_payload": {},
+            "initial_payload_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "was_edited": false,
+            "cited_procedures": [],
+            "guardrails": [
+              "human_approval_gate"
+            ],
+            "status": "pending",
+            "decision_actor": null,
+            "decision_rationale": null,
+            "decision_at": null,
+            "receipt_id": "rcpt_1d0462f2d4a44f649b23b6b10f15a8ce",
+            "platform_inbox_id": null,
+            "created_at": "2026-12-11T19:15:35.538Z",
+            "updated_at": "2026-12-11T19:15:35.538Z",
+            "expires_at": null
+          },
+          "createdAt": "2026-12-11T19:15:35.539Z",
+          "updatedAt": "2026-12-11T19:15:35.539Z"
+        },
+        "apr_fdc86555d9b74c7ebaf3654426a11ec4": {
+          "id": "apr_fdc86555d9b74c7ebaf3654426a11ec4",
+          "data": {
+            "id": "apr_fdc86555d9b74c7ebaf3654426a11ec4",
+            "org_id": "org_starter_decision_test",
+            "tenant_id": "org_starter_decision_test",
+            "app_slug": "__APP_SLUG__",
+            "title": "T",
+            "summary": "S",
+            "action_type": "send_email",
+            "scope_classification": "data_modifying",
+            "requested_by": "founder@starter.test",
+            "target_ref": null,
+            "payload": {},
+            "payload_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "initial_payload": {},
+            "initial_payload_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "was_edited": false,
+            "cited_procedures": [],
+            "guardrails": [
+              "human_approval_gate"
+            ],
+            "status": "pending",
+            "decision_actor": null,
+            "decision_rationale": null,
+            "decision_at": null,
+            "receipt_id": "rcpt_b506d522137d457686193509cdb34871",
+            "platform_inbox_id": null,
+            "created_at": "2026-12-11T19:15:39.801Z",
+            "updated_at": "2026-12-11T19:15:39.801Z",
+            "expires_at": null
+          },
+          "createdAt": "2026-12-11T19:15:39.801Z",
+          "updatedAt": "2026-12-11T19:15:39.801Z"
+        },
+        "apr_e11f695dcf584772b73ac16909ca24fc": {
+          "id": "apr_e11f695dcf584772b73ac16909ca24fc",
+          "data": {
+            "id": "apr_e11f695dcf584772b73ac16909ca24fc",
+            "org_id": "org_starter_decision_test",
+            "tenant_id": "org_starter_decision_test",
+            "app_slug": "__APP_SLUG__",
+            "title": "T",
+            "summary": "S",
+            "action_type": "send_email",
+            "scope_classification": "data_modifying",
+            "requested_by": "founder@starter.test",
+            "target_ref": null,
+            "payload": {},
+            "payload_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "initial_payload": {},
+            "initial_payload_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "was_edited": false,
+            "cited_procedures": [],
+            "guardrails": [
+              "human_approval_gate"
+            ],
+            "status": "pending",
+            "decision_actor": null,
+            "decision_rationale": null,
+            "decision_at": null,
+            "receipt_id": "rcpt_784c61f9ba444ebfb7a0f3e8373129d2",
+            "platform_inbox_id": null,
+            "created_at": "2026-12-11T19:16:00.004Z",
+            "updated_at": "2026-12-11T19:16:00.004Z",
+            "expires_at": null
+          },
+          "createdAt": "2026-12-11T19:16:00.004Z",
+          "updatedAt": "2026-12-11T19:16:00.004Z"
+        }
+      },
+      "amos_operation_receipts": {
+        "rcpt_1d0462f2d4a44f649b23b6b10f15a8ce": {
+          "id": "rcpt_1d0462f2d4a44f649b23b6b10f15a8ce",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_1d0462f2d4a44f649b23b6b10f15a8ce",
+            "tenant_id": "org_starter_decision_test",
+            "org_id": "org_starter_decision_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.requested",
+            "intent": {
+              "summary": "Queued approval 'T' (send_email) for human review",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate"
+            ],
+            "validation": [
+              {
+                "id": "approval_gate_enforced",
+                "status": "passed",
+                "detail": "Action 'send_email' parked in pending approval queue (apr_d3d84799ad834d2d8305eeaf80c426f7)"
+              },
+              {
+                "id": "payload_digest_recorded",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:4a12c9d434e8ad92cc45b793a150ce6371dcd48a43112fc441b664886a59dae4",
+            "outputs_digest": "sha256:dbc49573dad880852f671e4153305df284dc73491ef5ddeee5f816cc5bfaf1ea",
+            "result_summary": "Approval apr_d3d84799ad834d2d8305eeaf80c426f7 queued (pending human review)",
+            "created_at": "2026-12-11T19:15:35.538Z",
+            "receipt_hash": "41507dd7350b98f482b45b717e390408a22d5e9cb3244931d6c6581ffaafb843"
+          },
+          "createdAt": "2026-12-11T19:15:35.539Z",
+          "updatedAt": "2026-12-11T19:15:35.539Z"
+        },
+        "rcpt_b506d522137d457686193509cdb34871": {
+          "id": "rcpt_b506d522137d457686193509cdb34871",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_b506d522137d457686193509cdb34871",
+            "tenant_id": "org_starter_decision_test",
+            "org_id": "org_starter_decision_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.requested",
+            "intent": {
+              "summary": "Queued approval 'T' (send_email) for human review",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate"
+            ],
+            "validation": [
+              {
+                "id": "approval_gate_enforced",
+                "status": "passed",
+                "detail": "Action 'send_email' parked in pending approval queue (apr_fdc86555d9b74c7ebaf3654426a11ec4)"
+              },
+              {
+                "id": "payload_digest_recorded",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:4a12c9d434e8ad92cc45b793a150ce6371dcd48a43112fc441b664886a59dae4",
+            "outputs_digest": "sha256:28d518b28ef2e4d37579abf3de9d96673bf60b7b8d4279ebda94f2ec7b182ea3",
+            "result_summary": "Approval apr_fdc86555d9b74c7ebaf3654426a11ec4 queued (pending human review)",
+            "created_at": "2026-12-11T19:15:39.801Z",
+            "receipt_hash": "fd4657557dab8b5183cd7d661814ba9861c7c9011803879cdd35fad025167917"
+          },
+          "createdAt": "2026-12-11T19:15:39.801Z",
+          "updatedAt": "2026-12-11T19:15:39.801Z"
+        },
+        "rcpt_784c61f9ba444ebfb7a0f3e8373129d2": {
+          "id": "rcpt_784c61f9ba444ebfb7a0f3e8373129d2",
+          "data": {
+            "receipt_version": "2",
+            "receipt_id": "rcpt_784c61f9ba444ebfb7a0f3e8373129d2",
+            "tenant_id": "org_starter_decision_test",
+            "org_id": "org_starter_decision_test",
+            "actor": "founder@starter.test",
+            "operation": "approval.requested",
+            "intent": {
+              "summary": "Queued approval 'T' (send_email) for human review",
+              "self_modifying": false,
+              "scope_classification": "data_modifying"
+            },
+            "guardrails": [
+              "human_approval_gate"
+            ],
+            "validation": [
+              {
+                "id": "approval_gate_enforced",
+                "status": "passed",
+                "detail": "Action 'send_email' parked in pending approval queue (apr_e11f695dcf584772b73ac16909ca24fc)"
+              },
+              {
+                "id": "payload_digest_recorded",
+                "status": "passed",
+                "detail": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            ],
+            "derived_verdict": "verified",
+            "inputs_digest": "sha256:4a12c9d434e8ad92cc45b793a150ce6371dcd48a43112fc441b664886a59dae4",
+            "outputs_digest": "sha256:782515ae33e1190e411cab6d57a4fb9447272bc0b022f9be48714f867d19b07f",
+            "result_summary": "Approval apr_e11f695dcf584772b73ac16909ca24fc queued (pending human review)",
+            "created_at": "2026-12-11T19:16:00.004Z",
+            "receipt_hash": "6c76712b41cbec190ddb1c7a1da511fceb925d2630db9490ead16625a02c11de"
+          },
+          "createdAt": "2026-12-11T19:16:00.004Z",
+          "updatedAt": "2026-12-11T19:16:00.004Z"
+        }
+      }
+    }
+  }
+}

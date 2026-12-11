@@ -32,11 +32,8 @@ export async function GET(request?: Request): Promise<Response> {
       return error.toResponse();
     }
     return Response.json(
-      {
-        ok: false,
-        error: error instanceof Error ? error.message : "Health check failed",
-      },
-      { status: 500 }
+      { ok: false, service: APP_SLUG, error: "health_check_failed" },
+      { status: 503 }
     );
   }
 }

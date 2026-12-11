@@ -14,34 +14,34 @@ import {
 
 export async function GET(request?: Request): Promise<Response> {
   try {
-    const req = request ?? new Request("http://localhost:3000/api/health");
-    const session = await resolveRequestSession(req);
     await ensureAppSchema();
-    const health = await getDb().health({
+    const session =
+      request === undefined
+        ? { mode: "sandbox" as const }
+        : await resolveRequestSession(request);
+    const payload = await getDb().health({
       service: APP_SLUG,
       version: APP_VERSION,
       mode: session.mode,
       extra: {
-        name: APP_NAME,
-        product_shape: PRODUCT_SHAPE,
-        ecosystem: ECOSYSTEM,
-        mcp_endpoint: "/api/mcp",
-        amos_templates: [...AMOS_TEMPLATES],
+          name: APP_NAME,
+          product_shape: PRODUCT_SHAPE,
+          ecosystem: ECOSYSTEM,
+          mcp_endpoint: "/api/mcp",
+          amos_templates: [...AMOS_TEMPLATES],
       },
     });
-    return jsonWithSession(health, session, {
-      status: health.ok ? 200 : 503,
-    });
-  } catch (error) {
-    if (error instanceof AmosAuthError) {
-      return error.toResponse();
+    if (request === undefined) {
+      return Response.json(payload, { status: payload.ok ? 200 : 503 });
     }
+    return jsonWithSession(payload, session, {
+      status: payload.ok ? 200 : 503,
+    });
+  } catch (err) {
+    if (err instanceof AmosAuthError) return err.toResponse();
     return Response.json(
-      {
-        ok: false,
-        error: error instanceof Error ? error.message : "Health check failed",
-      },
-      { status: 500 }
+      { ok: false, service: APP_SLUG, error: "health_check_failed" },
+      { status: 503 }
     );
   }
 }
