@@ -18,6 +18,7 @@ import {
 } from "../src/app/api/intakes/route.ts";
 import {
   GET as approvalsGet,
+  POST as approvalsPost,
   PATCH as approvalsPatch,
 } from "../src/app/api/approvals/route.ts";
 import { GET as receiptsGet } from "../src/app/api/receipts/route.ts";
@@ -658,5 +659,196 @@ describe("Authenticated MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
     );
     const errJson = await errCall.json();
     assert.equal(errJson.error.code, -32601);
+  });
+});
+
+describe("Input validation guards (/api/intakes, /api/approvals, lib/config.ts)", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  it("rejects missing/invalid clientEmail and non-object POST bodies with HTTP 400", async () => {
+    const firmAToken = makeToken({
+      org_id: "org_guard_alpha",
+      email: "elena@firmalpha.law",
+    });
+    const authHeaders = { Authorization: `Bearer ${firmAToken}` };
+
+    // Non-object bodies (null, arrays, scalars) -> 400, not a crash
+    for (const badBody of [null, [1, 2, 3], "just-a-string", 42, true]) {
+      const badRes = await intakesPost(
+        makeJsonRequest("http://localhost:3000/api/intakes", "POST", badBody, authHeaders)
+      );
+      assert.equal(badRes.status, 400);
+    }
+
+    // Missing clientEmail -> 400
+    const missingEmailRes = await intakesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/intakes",
+        "POST",
+        {
+          clientName: "No Email Person",
+          practiceArea: "Estate Planning",
+          summary: "Missing clientEmail should be rejected.",
+        },
+        authHeaders
+      )
+    );
+    assert.equal(missingEmailRes.status, 400);
+
+    // Invalid email shapes -> 400
+    for (const badEmail of [
+      "not-an-email",
+      "a@b",
+      `${"a".repeat(320)}@example.com`,
+    ]) {
+      const badEmailRes = await intakesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/intakes",
+          "POST",
+          {
+            clientName: "Bad Email Person",
+            clientEmail: badEmail,
+            practiceArea: "Estate Planning",
+            summary: "Invalid clientEmail should be rejected.",
+          },
+          authHeaders
+        )
+      );
+      assert.equal(
+        badEmailRes.status,
+        400,
+        `expected 400 for clientEmail=${badEmail.slice(0, 30)}`
+      );
+    }
+
+    // Nothing was persisted for the rejected attempts
+    const listRes = await intakesGet(
+      new Request("http://localhost:3000/api/intakes", { headers: authHeaders })
+    );
+    assert.equal(listRes.status, 200);
+    const listJson = await listRes.json();
+    assert.equal(listJson.intakes.length, 0);
+  });
+
+  it("validates retainerCents and checkout URL safety in lib/config.ts", async () => {
+    const config = await import("../src/lib/config.ts");
+
+    // Checkout URL validation: https absolute or same-origin relative only
+    assert.equal(config.isSafeCheckoutUrl("https://buy.stripe.com/test_123"), true);
+    assert.equal(config.isSafeCheckoutUrl("/intake?retainer=1"), true);
+    assert.equal(config.isSafeCheckoutUrl("http://evil.example.com/pay"), false);
+    assert.equal(config.isSafeCheckoutUrl("//evil.example.com/pay"), false);
+    assert.equal(config.isSafeCheckoutUrl("javascript:alert(1)"), false);
+    assert.equal(config.isSafeCheckoutUrl("not a url"), false);
+    assert.equal(config.isSafeCheckoutUrl(""), false);
+
+    // retainerCents validation: only positive finite numbers accepted
+    for (const bad of [0, -100, NaN, Infinity, -Infinity]) {
+      assert.throws(
+        () => config.buildMatterRetainerUrl("MAT-2026-0001", bad),
+        /positive, finite retainer amount/,
+        `expected throw for retainerCents=${bad}`
+      );
+    }
+    assert.ok(
+      config.buildMatterRetainerUrl("MAT-2026-0001", 500000).includes("retainer_usd=5000")
+    );
+  });
+
+  it("validates ?status= on /api/approvals, clamps ?limit=, and never defaults unknown decisions to approved", async () => {
+    const firmAToken = makeToken({
+      org_id: "org_guard_alpha",
+      email: "elena@firmalpha.law",
+    });
+    const authHeaders = { Authorization: `Bearer ${firmAToken}` };
+
+    // Unknown status -> 400 (never silently ignored)
+    const badStatusRes = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals?status=nonsense", {
+        headers: authHeaders,
+      })
+    );
+    assert.equal(badStatusRes.status, 400);
+
+    // Known status passes validation
+    const okStatusRes = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals?status=pending", {
+        headers: authHeaders,
+      })
+    );
+    assert.equal(okStatusRes.status, 200);
+
+    // limit= clamps NaN/negative/huge values instead of throwing or overflowing
+    for (const limit of ["0", "-5", "not-a-number", "999999"]) {
+      const limitRes = await approvalsGet(
+        new Request(
+          `http://localhost:3000/api/approvals?limit=${encodeURIComponent(limit)}`,
+          { headers: authHeaders }
+        )
+      );
+      assert.equal(limitRes.status, 200);
+      const limitJson = await limitRes.json();
+      assert.ok(Array.isArray(limitJson.approvals));
+      assert.ok(limitJson.approvals.length <= 500);
+    }
+
+    // Create an approval to test strict decision handling
+    const createRes = await approvalsPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "POST",
+        { title: "Guard test approval", summary: "Must never be implicitly approved." },
+        authHeaders
+      )
+    );
+    assert.equal(createRes.status, 201);
+    const createdApproval = await createRes.json();
+    const approvalId = createdApproval.approval?.id ?? createdApproval.id;
+    assert.ok(typeof approvalId === "string" && approvalId.length > 0);
+
+    // Missing or unrecognized decision -> 400, never defaulted to approval
+    for (const badDecision of [undefined, "maybe", "", 42, { approved: true }]) {
+      const body =
+        badDecision === undefined
+          ? { id: approvalId }
+          : { id: approvalId, decision: badDecision };
+      const patchRes = await approvalsPatch(
+        makeJsonRequest(
+          "http://localhost:3000/api/approvals",
+          "PATCH",
+          body,
+          authHeaders
+        )
+      );
+      assert.equal(patchRes.status, 400);
+      const patchJson = await patchRes.json();
+      assert.equal(patchJson.ok, false);
+      assert.match(patchJson.error, /decision/i);
+    }
+
+    // Fallback key `action` is honored strictly too
+    const actionBadRes = await approvalsPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        { id: approvalId, action: "sounds-fine" },
+        authHeaders
+      )
+    );
+    assert.equal(actionBadRes.status, 400);
+
+    // Approval record is still pending — nothing was implicitly approved
+    const stillPendingRes = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals?status=pending", {
+        headers: authHeaders,
+      })
+    );
+    assert.equal(stillPendingRes.status, 200);
+    const stillPendingJson = await stillPendingRes.json();
+    assert.ok(
+      stillPendingJson.approvals.some((a) => a.id === approvalId),
+      "Unknown decisions must leave the approval pending, never auto-approved"
+    );
   });
 });

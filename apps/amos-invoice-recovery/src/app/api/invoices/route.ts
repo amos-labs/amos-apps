@@ -101,7 +101,19 @@ export async function POST(request: Request): Promise<Response> {
 
   let body: Record<string, unknown>;
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    const parsedBody: unknown = await request.json();
+    if (
+      typeof parsedBody !== "object" ||
+      parsedBody === null ||
+      Array.isArray(parsedBody)
+    ) {
+      return jsonWithSession(
+        { error: "Invalid JSON request body: expected a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
+    body = parsedBody as Record<string, unknown>;
   } catch {
     return jsonWithSession(
       { error: "Invalid JSON request body." },
@@ -227,7 +239,19 @@ export async function PATCH(request: Request): Promise<Response> {
 
   let body: Record<string, unknown>;
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    const parsedBody: unknown = await request.json();
+    if (
+      typeof parsedBody !== "object" ||
+      parsedBody === null ||
+      Array.isArray(parsedBody)
+    ) {
+      return jsonWithSession(
+        { error: "Invalid JSON request body: expected a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
+    body = parsedBody as Record<string, unknown>;
   } catch {
     return jsonWithSession(
       { error: "Invalid JSON request body." },
