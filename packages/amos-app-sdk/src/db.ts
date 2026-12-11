@@ -422,8 +422,16 @@ export function createAmosDb(options: AmosDbOptions = {}): AmosDb {
             const col = validateIdentifier(collection, "collection");
             const entries = Object.values(orgCollections[col] ?? {});
             entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-            const offset = Math.max(0, opts?.offset ?? 0);
-            const limit = Math.max(1, Math.min(1000, opts?.limit ?? 100));
+            const rawOffset = opts?.offset as number | undefined;
+                        const offset =
+                          Number.isFinite(rawOffset) && (rawOffset as number) > 0
+                            ? Math.floor(rawOffset as number)
+                            : 0;
+            const rawLimit = opts?.limit as number | undefined;
+                        const limit =
+                          Number.isFinite(rawLimit) && (rawLimit as number) > 0
+                            ? Math.min(1000, Math.floor(rawLimit as number))
+                            : 100;
             return entries
               .slice(offset, offset + limit)
               .map((e) => structuredClone(e.data) as R);
@@ -496,8 +504,16 @@ export function createAmosDb(options: AmosDbOptions = {}): AmosDb {
               opts?: { limit?: number; offset?: number }
             ): Promise<R[]> {
               const col = validateIdentifier(collection, "collection");
-              const limit = Math.max(1, Math.min(1000, opts?.limit ?? 100));
-              const offset = Math.max(0, opts?.offset ?? 0);
+              const rawLimit = opts?.limit as number | undefined;
+                          const limit =
+                            Number.isFinite(rawLimit) && (rawLimit as number) > 0
+                              ? Math.min(1000, Math.floor(rawLimit as number))
+                              : 100;
+              const rawOffset = opts?.offset as number | undefined;
+                          const offset =
+                            Number.isFinite(rawOffset) && (rawOffset as number) > 0
+                              ? Math.floor(rawOffset as number)
+                              : 0;
               const res = await client.query<{ data: R }>(
                 `SELECT data FROM amos_kv_records
                  WHERE org_id = $1 AND collection = $2
@@ -599,8 +615,16 @@ export function createAmosDb(options: AmosDbOptions = {}): AmosDb {
             const col = validateIdentifier(collection, "collection");
             const entries = Object.values(store.orgs[orgId]?.[col] ?? {});
             entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-            const offset = Math.max(0, opts?.offset ?? 0);
-            const limit = Math.max(1, Math.min(1000, opts?.limit ?? 100));
+            const rawOffset = opts?.offset as number | undefined;
+                        const offset =
+                          Number.isFinite(rawOffset) && (rawOffset as number) > 0
+                            ? Math.floor(rawOffset as number)
+                            : 0;
+            const rawLimit = opts?.limit as number | undefined;
+                        const limit =
+                          Number.isFinite(rawLimit) && (rawLimit as number) > 0
+                            ? Math.min(1000, Math.floor(rawLimit as number))
+                            : 100;
             return entries
               .slice(offset, offset + limit)
               .map((e) => structuredClone(e.data) as R);

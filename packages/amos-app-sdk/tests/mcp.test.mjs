@@ -192,7 +192,7 @@ test("MCP JSON-RPC 2.0 initialize, tools/list, auth enforcement, and automatic O
     assert.equal(receipt.derived_verdict, "verified");
     assert.equal(verifyOperationReceiptV2(receipt).valid, true);
 
-    // Failed write execution -> still emits a failed OperationReceipt v2
+    // Failed write execution -> -32603 Internal MCP server error, no raw stack trace
     const failExecRes = await mcp.POST(
       rpcRequest(
         {
@@ -207,13 +207,12 @@ test("MCP JSON-RPC 2.0 initialize, tools/list, auth enforcement, and automatic O
         { "X-Amos-Identity": validToken }
       )
     );
+    assert.equal(failExecRes.status, 500);
     const failExecJson = await failExecRes.json();
-    assert.equal(failExecJson.result.isError, true);
-    assert.equal(failExecJson.result.structuredContent.receipt.derived_verdict, "failed");
-    assert.equal(
-      verifyOperationReceiptV2(failExecJson.result.structuredContent.receipt).valid,
-      true
-    );
+    assert.equal(failExecJson.id, 8);
+    assert.equal(failExecJson.error.code, -32603);
+    assert.equal(failExecJson.error.message, "Internal MCP server error");
+    assert.equal(failExecJson.result, undefined);
 
     const persistedReceipts = await listReceipts(db, "org_1");
     assert.equal(persistedReceipts.length, 2);

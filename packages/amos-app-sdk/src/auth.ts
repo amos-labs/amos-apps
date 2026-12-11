@@ -3,6 +3,10 @@ import crypto from "node:crypto";
 export const DEFAULT_AMOS_JWKS_URL =
   "https://app.amoslabs.com/.well-known/amos-app-auth/jwks.json";
 export const DEFAULT_JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+/** Minimum interval (ms) between forced JWKS refreshes (signature-miss rotation refreshes). */
+export const DEFAULT_JWKS_MIN_REFRESH_INTERVAL_MS = 5 * 1000;
+/** Timeout (ms) applied to remote JWKS fetches so a slow endpoint cannot hang requests. */
+export const DEFAULT_JWKS_TIMEOUT_MS = 4000;
 
 export type AmosAuthMode = "jwks" | "shared_secret" | "demo";
 
@@ -49,6 +53,18 @@ export interface VerifyAmosRequestOptions {
   jwks?: JwksDocument;
   /** Cache TTL in milliseconds for remote JWKS fetches (default 300000 = 5 minutes). */
   jwksCacheTtlMs?: number;
+  /**
+   * Minimum interval in milliseconds between forced JWKS refreshes (default 5000).
+   * Forced refreshes (triggered by signature mismatch / key rotation) that arrive within
+   * this cooldown return the cached keys instead of hammering the JWKS endpoint.
+   * The first forced refresh after cache population always succeeds immediately.
+   */
+  jwksMinRefreshIntervalMs?: number;
+  /**
+   * Timeout in milliseconds for remote JWKS fetches (default 4000).
+   * The fetch is bounded by AbortSignal.timeout(jwksTimeoutMs); exceeding it aborts with a DOMException named 'TimeoutError'.
+   */
+  jwksTimeoutMs?: number;
   /** Shared HS256 secret for Nuvola / service-to-service calls. Defaults to process.env.AMOS_APP_SHARED_SECRET. */
   sharedSecret?: string;
   /** Expected JWT `iss` claim if enforced. */
@@ -95,13 +111,14 @@ export type AmosAuthErrorCode =
   | "ENTITLEMENT_REQUIRED"
   | "INSUFFICIENT_SCOPE"
   | "DEMO_MODE_DISABLED"
-  | "JWKS_ERROR";
+  | "JWKS_ERROR"
+  | "JWKS_TIMEOUT";
 
 export class AmosAuthError extends Error {
-  readonly status: 401 | 403;
+  readonly status: 401 | 403 | 504;
   readonly code: AmosAuthErrorCode;
 
-  constructor(status: 401 | 403, code: AmosAuthErrorCode, message: string) {
+  constructor(status: 401 | 403 | 504, code: AmosAuthErrorCode, message: string) {
     super(message);
     this.name = "AmosAuthError";
     this.status = status;
@@ -125,11 +142,15 @@ export class AmosAuthError extends Error {
 interface CachedJwks {
   keys: JwkKey[];
   expiresAt: number;
+  /** Timestamp of the most recent forced refresh, tracked ONLY when forceRefresh === true. */
+  lastForceRefreshAt: number | null;
 }
 
 const jwksCache = new Map<string, CachedJwks>();
 
 export function clearJwksCache(): void {
+  // Reset all cache state including the forced-refresh cooldown so a fresh
+  // forced refresh is allowed immediately after clearing.
   jwksCache.clear();
 }
 
@@ -297,7 +318,9 @@ async function fetchJwksKeys(
   jwksUrl: string,
   ttlMs: number,
   forceRefresh: boolean,
-  fetchImpl: typeof globalThis.fetch
+  fetchImpl: typeof globalThis.fetch,
+  minRefreshIntervalMs: number = DEFAULT_JWKS_MIN_REFRESH_INTERVAL_MS,
+  timeoutMs: number = DEFAULT_JWKS_TIMEOUT_MS
 ): Promise<JwkKey[]> {
   const now = Date.now();
   const cached = jwksCache.get(jwksUrl);
@@ -305,29 +328,88 @@ async function fetchJwksKeys(
     return cached.keys;
   }
 
+  if (forceRefresh && cached) {
+    // Forced-refresh cooldown: only forced refreshes update `lastForceRefreshAt`,
+    // so the first forced refresh (e.g. genuine key rotation) always goes through.
+    // Consecutive forced refreshes within `minRefreshIntervalMs` return the cached
+    // keys instead of hammering the JWKS endpoint.
+    if (
+      cached.lastForceRefreshAt !== null &&
+      now - cached.lastForceRefreshAt < minRefreshIntervalMs
+    ) {
+      return cached.keys;
+    }
+    cached.lastForceRefreshAt = now;
+  }
+
   let res: Response;
+  let doc: Partial<JwksDocument>;
+  // Bound the JWKS fetch with AbortSignal.timeout(jwksTimeoutMs). The signal
+  // starts un-aborted (reason null, aborted false); when the bound is exceeded
+  // it aborts with a DOMException named 'TimeoutError'.
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  // A caller-provided fetchImpl may ignore init.signal (e.g. a test mock like
+  // `() => new Promise(() => {})`), which would otherwise hang this await forever.
+  // RACE the fetch and res.json() against the timeout signal's abort event so the
+  // operation always settles within timeoutMs. The listener is removed in `finally`
+  // so a fast response does not keep the timer/abort listener on the event loop.
+  let onAbort: (() => void) | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    onAbort = () =>
+      reject(
+        timeoutSignal.reason instanceof Error
+          ? timeoutSignal.reason
+          : new Error("AMOS JWKS fetch timed out")
+      );
+    if (timeoutSignal.aborted) {
+      onAbort();
+    } else {
+      timeoutSignal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
   try {
-    res = await fetchImpl(jwksUrl, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
+    try {
+      res = await Promise.race([
+        fetchImpl(jwksUrl, {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          signal: timeoutSignal,
+        }),
+        timeoutPromise,
+      ]);
+      // Check res.ok BEFORE parsing: a non-OK plain-text body (e.g. an HTML or
+      // "Service Unavailable" error page) must surface as an HTTP <status>
+      // error, not a JSON parse SyntaxError from res.json().
+      if (!res.ok) {
+        throw new AmosAuthError(
+          401,
+          "JWKS_ERROR",
+          `AMOS JWKS endpoint ${jwksUrl} returned HTTP ${res.status}`
+        );
+      }
+      doc = (await Promise.race([res.json(), timeoutPromise])) as Partial<JwksDocument>;
+    } finally {
+      if (onAbort) {
+        timeoutSignal.removeEventListener("abort", onAbort);
+      }
+    }
   } catch (err) {
+    // AmosAuthError (e.g. the !res.ok HTTP status error above) is already a
+    // typed error with its own status/code; rethrow it untouched.
+    if (err instanceof AmosAuthError) {
+      throw err;
+    }
+    const cause = timeoutSignal.aborted ? timeoutSignal.reason : undefined;
+    const aborted = cause?.name === "TimeoutError";
     throw new AmosAuthError(
-      401,
-      "JWKS_ERROR",
-      `Failed to fetch AMOS JWKS from ${jwksUrl}: ${err instanceof Error ? err.message : "network error"}`
+      aborted ? 504 : 401,
+      aborted ? "JWKS_TIMEOUT" : "JWKS_ERROR",
+      aborted
+        ? `AMOS JWKS fetch from ${jwksUrl} timed out after ${timeoutMs}ms`
+        : `Failed to fetch AMOS JWKS from ${jwksUrl}: ${err instanceof Error ? err.message : "network error"}`
     );
   }
 
-  if (!res.ok) {
-    throw new AmosAuthError(
-      401,
-      "JWKS_ERROR",
-      `AMOS JWKS endpoint ${jwksUrl} returned HTTP ${res.status}`
-    );
-  }
-
-  const doc = (await res.json()) as Partial<JwksDocument>;
   if (!doc || !Array.isArray(doc.keys)) {
     throw new AmosAuthError(401, "JWKS_ERROR", "AMOS JWKS response missing 'keys' array");
   }
@@ -335,6 +417,8 @@ async function fetchJwksKeys(
   jwksCache.set(jwksUrl, {
     keys: doc.keys,
     expiresAt: now + ttlMs,
+    // Only forced refreshes stamp the cooldown; initial cache population leaves it null.
+    lastForceRefreshAt: forceRefresh ? now : null,
   });
 
   return doc.keys;
@@ -505,7 +589,10 @@ export async function verifyAmosRequest(
           ? sandboxHeaderVal
           : null;
       const demoOrgId =
-        opts.demoOrgId ?? (cleanSid ? `sandbox_${cleanSid}` : "org_demo_sandbox");
+        opts.demoOrgId ??
+        (cleanSid
+          ? `sandbox_${cleanSid}`
+          : `sandbox_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`);
       return {
         orgId: demoOrgId,
         tenantId: demoOrgId,
@@ -550,6 +637,9 @@ export async function verifyAmosRequest(
   if (ASYMMETRIC_ALGS.has(alg)) {
     const jwksUrl = opts.jwksUrl ?? process.env.AMOS_JWKS_URL ?? DEFAULT_AMOS_JWKS_URL;
     const ttlMs = opts.jwksCacheTtlMs ?? DEFAULT_JWKS_CACHE_TTL_MS;
+    const minRefreshMs =
+      opts.jwksMinRefreshIntervalMs ?? DEFAULT_JWKS_MIN_REFRESH_INTERVAL_MS;
+    const jwksTimeoutMs = opts.jwksTimeoutMs ?? DEFAULT_JWKS_TIMEOUT_MS;
     const fetchImpl = opts.fetch ?? globalThis.fetch;
 
     const tryKeys = (keys: JwkKey[]): boolean => {
@@ -578,14 +668,15 @@ export async function verifyAmosRequest(
     if (opts.jwks) {
       keys = opts.jwks.keys;
     } else {
-      keys = await fetchJwksKeys(jwksUrl, ttlMs, false, fetchImpl);
+      keys = await fetchJwksKeys(jwksUrl, ttlMs, false, fetchImpl, minRefreshMs, jwksTimeoutMs);
     }
 
     let verified = tryKeys(keys);
 
-    // Key rotation resilience: on cache miss / signature mismatch with remote JWKS, refresh once.
+    // Key rotation resilience: on cache miss / signature mismatch with remote JWKS, refresh once
+    // (subject to the forced-refresh cooldown so consecutive misses don't hammer the endpoint).
     if (!verified && !opts.jwks) {
-      const freshKeys = await fetchJwksKeys(jwksUrl, ttlMs, true, fetchImpl);
+      const freshKeys = await fetchJwksKeys(jwksUrl, ttlMs, true, fetchImpl, minRefreshMs, jwksTimeoutMs);
       verified = tryKeys(freshKeys);
     }
 

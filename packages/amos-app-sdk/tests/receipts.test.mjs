@@ -220,3 +220,69 @@ test("persistAndEmitReceipt persists canonically in PostgreSQL mode with org-sco
   assert.equal(queries[2].params[2], receipt.receipt_hash);
   assert.equal(queries[3].text, "COMMIT");
 });
+
+test("canonicalJson rejects non-finite numbers and verifyOperationReceiptV2 guards malformed input", () => {
+  // canonicalJson throws a typed error instead of emitting invalid JSON
+  assert.throws(() => canonicalJson({ amount: Number.POSITIVE_INFINITY }), /non-finite number/);
+  assert.throws(() => canonicalJson({ amount: Number.NaN }), /non-finite number/);
+  assert.throws(() => canonicalJson([1, Number.NEGATIVE_INFINITY]), /non-finite number/);
+  assert.throws(() => canonicalJson(Number.NaN), /non-finite number/);
+  // Finite numbers still serialize normally.
+  assert.equal(canonicalJson({ a: 1, b: 2.5 }), '{"a":1,"b":2.5}');
+
+  const sample = createOperationReceiptV2({
+    receiptId: "rcpt_guard_001",
+    orgId: "org_guard",
+    actor: "agent",
+    operation: "policy.check",
+    intent: { summary: "Check policy", scope_classification: "read_only" },
+    validation: [{ id: "g1", status: "passed", detail: "ok" }],
+  });
+
+  // verifyOperationReceiptV2 must not throw TypeError on null / non-object / bad validation
+  const nullResult = verifyOperationReceiptV2(null);
+  assert.equal(nullResult.valid, false);
+  assert.ok(Array.isArray(nullResult.errors) && nullResult.errors.length > 0);
+
+  const arrResult = verifyOperationReceiptV2(["not", "a", "receipt"]);
+  assert.equal(arrResult.valid, false);
+  assert.ok(Array.isArray(arrResult.errors));
+
+  const validationNull = verifyOperationReceiptV2({ ...sample, validation: null });
+  assert.equal(validationNull.valid, false);
+  assert.ok(validationNull.errors.some((e) => /validation/i.test(e)));
+
+  const validationBad = verifyOperationReceiptV2({ ...sample, validation: { id: "x" } });
+  assert.equal(validationBad.valid, false);
+  assert.ok(validationBad.errors.some((e) => /validation/i.test(e)));
+
+  // Digests must match /^sha256:[0-9a-f]{64}$/
+  const badIn = verifyOperationReceiptV2({ ...sample, inputs_digest: "sha256:XYZ" });
+  assert.equal(badIn.valid, false);
+  assert.ok(badIn.errors.some((e) => /inputs_digest/i.test(e)));
+
+  const badOut = verifyOperationReceiptV2({ ...sample, outputs_digest: "md5:abc" });
+  assert.equal(badOut.valid, false);
+  assert.ok(badOut.errors.some((e) => /outputs_digest/i.test(e)));
+
+  // The untouched sample still verifies.
+  assert.equal(verifyOperationReceiptV2(sample).valid, true);
+});
+
+test("listReceipts falls back to safe defaults when limit/offset are NaN", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "amos-sdk-receipts-nan-"));
+  try {
+    const db = createAmosDb({ fallbackFilePath: path.join(tmpDir, "store.json") });
+    await db.ensureSchema();
+
+    const listNaN = await listReceipts(db, "org_receipt_nan", { limit: Number.NaN, offset: Number.NaN });
+    const listDefault = await listReceipts(db, "org_receipt_nan", {});
+    assert.ok(Array.isArray(listNaN));
+    assert.deepEqual(
+      listNaN.map((r) => r.receipt_id).sort(),
+      listDefault.map((r) => r.receipt_id).sort()
+    );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

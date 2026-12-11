@@ -441,3 +441,151 @@ test("MCP write tools stay fail-closed (401) by default unless explicit X-Amos-S
   );
   assert.equal(json.result.structuredContent.demo, true);
 });
+
+test("MCP POST rejects malformed JSON payloads (null/array/primitive) with -32600 / 400", async () => {
+  // Note: unauthenticated requests are rejected with 401 before body parsing; use sandbox auth.
+  const sandboxHeaders = { "Content-Type": "application/json", "X-Amos-Sandbox": "1" };
+  const mcpSandbox = createMcpHandler({
+    appName: "Test Governed App",
+    appSlug: "amos-test-app",
+    version: "1.0.0",
+    auth: { sharedSecret: "secret-123", allowDemoMode: false, allowSandboxHeader: true },
+    tools: [],
+  });
+  const sandboxPost = (body) =>
+    mcpSandbox.POST(
+      new Request("https://app.test/api/mcp", {
+        method: "POST",
+        headers: sandboxHeaders,
+        body: JSON.stringify(body),
+      })
+    );
+  const nullRes = await sandboxPost(JSON.stringify(null));
+  assert.equal(nullRes.status, 400);
+  const nullJson = await nullRes.json();
+  assert.equal(nullJson.error.code, -32600);
+
+  const arrRes = await sandboxPost(JSON.stringify([1, 2, 3]));
+  assert.equal(arrRes.status, 400);
+  assert.equal((await arrRes.json()).error.code, -32600);
+
+  const strRes = await sandboxPost(JSON.stringify("hello"));
+  assert.equal(strRes.status, 400);
+  assert.equal((await strRes.json()).error.code, -32600);
+
+  // Auth still fails closed for unauthenticated non-JSON payloads (parse error 400 before sandbox auth)
+  const blocked = await mcpSandbox.POST(
+    new Request("https://app.test/api/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{not-json",
+    })
+  );
+  assert.equal(blocked.status, 400);
+  assert.equal((await blocked.json()).error.code, -32700);
+});
+
+test("MCP POST rejects non-object params / arguments with -32602 / 400", async () => {
+  const mcp = createMcpHandler({
+    appName: "Test Governed App",
+    appSlug: "amos-test-app",
+    version: "1.0.0",
+    auth: { sharedSecret: "secret-123", allowDemoMode: false, allowSandboxHeader: true },
+    tools: [
+      {
+        name: "echo",
+        description: "Echo input",
+        access: "read",
+        inputSchema: { type: "object", properties: {} },
+        handler: async (args) => ({ got: args }),
+      },
+    ],
+  });
+
+  const call = async (body) =>
+    mcp.POST(
+      new Request("https://app.test/api/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Amos-Sandbox": "1" },
+        body: JSON.stringify(body),
+      })
+    );
+
+  // Non-plain-object params
+  const badParams = await call({ jsonrpc: "2.0", id: 10, method: "tools/call", params: ["nope"] });
+  assert.equal(badParams.status, 400);
+  const badParamsJson = await badParams.json();
+  assert.equal(badParamsJson.error.code, -32602);
+  assert.equal(badParamsJson.id, 10);
+
+  // Non-plain-object params.arguments
+  const badArgs = await call({
+    jsonrpc: "2.0",
+    id: 11,
+    method: "tools/call",
+    params: { name: "echo", arguments: "not-an-object" },
+  });
+  assert.equal(badArgs.status, 400);
+  assert.equal((await badArgs.json()).error.code, -32602);
+
+  // null arguments are treated as absent and dispatch normally.
+  const nullArgs = await call({
+    jsonrpc: "2.0",
+    id: 12,
+    method: "tools/call",
+    params: { name: "echo", arguments: null },
+  });
+  assert.equal(nullArgs.status, 200);
+  const nullArgsJson = await nullArgs.json();
+  assert.deepEqual(nullArgsJson.result.structuredContent, { got: {} });
+
+  // Well-formed object params/arguments still dispatch normally.
+  const okRes = await call({
+    jsonrpc: "2.0",
+    id: 13,
+    method: "tools/call",
+    params: { name: "echo", arguments: { msg: "hi" } },
+  });
+  assert.equal(okRes.status, 200);
+});
+
+test("MCP POST wraps unexpected tool execution errors as -32603 Internal MCP server error (500)", async () => {
+  const mcp = createMcpHandler({
+    appName: "Test Governed App",
+    appSlug: "amos-test-app",
+    version: "1.0.0",
+    auth: { sharedSecret: "secret-123", allowDemoMode: false, allowSandboxHeader: true },
+    tools: [
+      {
+        name: "explode",
+        description: "Always throws with a raw stack",
+        access: "read",
+        inputSchema: { type: "object", properties: {} },
+        handler: async () => {
+          throw new Error("secret internal details: at Object.handler (/app/src/x.ts:1:1)");
+        },
+      },
+    ],
+  });
+
+  const res = await mcp.POST(
+    new Request("https://app.test/api/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Amos-Sandbox": "1" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: { name: "explode", arguments: {} },
+      }),
+    })
+  );
+  assert.equal(res.status, 500);
+  const json = await res.json();
+  assert.equal(json.error.code, -32603);
+  assert.equal(json.error.message, "Internal MCP server error");
+  // No raw stack traces leak to the client.
+  const text = JSON.stringify(json);
+  assert.ok(!text.includes("at Object.handler"));
+  assert.ok(!text.includes("/app/src/x.ts"));
+});

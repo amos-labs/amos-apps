@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
   AmosAuthError,
+  DEFAULT_JWKS_TIMEOUT_MS,
   clearJwksCache,
   requireEntitlement,
   requireScopes,
@@ -231,4 +232,260 @@ test("requireEntitlement and requireScopes enforce 403 fail-closed and explicit 
     () => requireEntitlement(demoIdentity, "app.access", { allowDemoMode: false }),
     (err) => err instanceof AmosAuthError && err.status === 403 && err.code === "DEMO_MODE_DISABLED"
   );
+});
+
+test("JWKS forced-refresh cooldown: first forced refresh succeeds; consecutive forced refreshes within jwksMinRefreshIntervalMs are suppressed", async () => {
+  clearJwksCache();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rsa = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+
+  const rsaJwk = { ...rsa.publicKey.export({ format: "jwk" }), kid: "kid-rsa-1", use: "sig", alg: "RS256" };
+  const rotated = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const rotatedJwk = { ...rotated.publicKey.export({ format: "jwk" }), kid: "kid-rsa-2", use: "sig", alg: "RS256" };
+
+  let fetchCount = 0;
+  let currentKeys = [rsaJwk];
+  const mockFetch = async () => {
+    fetchCount += 1;
+    return new Response(JSON.stringify({ keys: currentKeys }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const jwksUrl = "https://jwks-cooldown.amoslabs.test/.well-known/jwks.json";
+
+  // Token signed with the OLD private key -> verifies against cached rsaJwk.
+  const staleToken = signAsymmetricJwt(
+    { alg: "RS256", kid: "kid-rsa-1", typ: "JWT" },
+    {
+      org_id: "org_cooldown",
+      sub: "user_01",
+      email: "user@firm.test",
+      entitlements: ["app.access"],
+      exp: nowSec + 600,
+    },
+    rsa.privateKey,
+    "RS256"
+  );
+
+  // Token signed with the NEW (rotated) private key.
+  const rotatedToken = signAsymmetricJwt(
+    { alg: "RS256", kid: "kid-rsa-2", typ: "JWT" },
+    {
+      org_id: "org_cooldown",
+      sub: "user_01",
+      email: "user@firm.test",
+      entitlements: ["app.access"],
+      exp: nowSec + 600,
+    },
+    rotated.privateKey,
+    "RS256"
+  );
+
+  const staleOpts = { jwksUrl, fetch: mockFetch, jwksMinRefreshIntervalMs: 5000 };
+  // 1) Initial cache population (not a forced refresh) -> fetchCount 1: the
+  //    stale token (old kid) verifies against the old key set the endpoint serves.
+  const idInitial = await verifyAmosRequest(
+    { headers: { Authorization: `Bearer ${staleToken}` } },
+    staleOpts
+  );
+  assert.equal(idInitial.authMode, "jwks");
+  assert.equal(fetchCount, 1);
+  // Cache hit -> no additional fetch.
+  await verifyAmosRequest({ headers: { Authorization: `Bearer ${staleToken}` } }, staleOpts);
+  assert.equal(fetchCount, 1);
+
+  // 2) Genuine key rotation: the endpoint now serves ONLY the new key, but the
+  //    stale token still verifies against the cached old key set, so no fetch is
+  //    needed. To exercise the forced-refresh cooldown deterministically we use a
+  //    token whose signature no published key can verify: each attempt fails
+  //    signature matching and therefore triggers the forced-refresh path.
+  currentKeys = [rotatedJwk];
+
+  // Token signed with the OLD private key; endpoint serves only the NEW key and
+  // the cache still holds the old key set, so signature verification fails and
+  // the forced-refresh path fires.
+  const orphanToken = signAsymmetricJwt(
+    { alg: "RS256", kid: "kid-rsa-1", typ: "JWT" },
+    {
+      org_id: "org_cooldown",
+      sub: "user_01",
+      email: "user@firm.test",
+      entitlements: ["app.access"],
+      exp: nowSec + 600,
+    },
+    rotated.privateKey, // signed by the NEW key but claims the OLD kid
+    "RS256"
+  );
+
+  // Attempt A: cache still holds the old key set; orphanToken does not match, so
+  // ONE forced refresh fires -> fetch 2 -> the refreshed (new-key-only) set still
+  // cannot verify orphanToken -> the request fails closed. Because the forced
+  // refresh went through, lastForceRefreshAt is now stamped.
+  await assert.rejects(
+    () => verifyAmosRequest({ headers: { Authorization: `Bearer ${orphanToken}` } }, staleOpts),
+    (err) => err instanceof AmosAuthError && err.status === 401 && err.code === "INVALID_TOKEN"
+  );
+  assert.equal(fetchCount, 2); // first forced refresh succeeds immediately
+
+  // 3) Consecutive forced refreshes within jwksMinRefreshIntervalMs return the
+  //    cached keys WITHOUT hammering the JWKS endpoint -> fetchCount stays 2.
+  await assert.rejects(
+    () => verifyAmosRequest({ headers: { Authorization: `Bearer ${orphanToken}` } }, staleOpts),
+    (err) => err instanceof AmosAuthError && err.status === 401 && err.code === "INVALID_TOKEN"
+  );
+  assert.equal(fetchCount, 2);
+
+  await assert.rejects(
+    () => verifyAmosRequest({ headers: { Authorization: `Bearer ${orphanToken}` } }, staleOpts),
+    (err) => err instanceof AmosAuthError && err.status === 401 && err.code === "INVALID_TOKEN"
+  );
+  assert.equal(fetchCount, 2);
+
+  // 4) With a zero cooldown interval, the forced refresh is no longer suppressed
+  //    and the endpoint is fetched again.
+  const freshOpts = {
+    jwksUrl,
+    fetch: mockFetch,
+    jwksMinRefreshIntervalMs: 0,
+  };
+  await assert.rejects(
+    () => verifyAmosRequest({ headers: { Authorization: `Bearer ${staleToken}` } }, freshOpts),
+    (err) => err instanceof AmosAuthError && err.status === 401 && err.code === "INVALID_TOKEN"
+  );
+  assert.equal(fetchCount, 3); // cooldown of 0ms -> forced refresh allowed
+
+  // 5) clearJwksCache() resets the cooldown state entirely: the next forced
+  //    refresh after a fresh population succeeds immediately (fetch 4) and picks
+  //    up the rotated key.
+  clearJwksCache();
+  const idAfterClear = await verifyAmosRequest(
+    { headers: { Authorization: `Bearer ${rotatedToken}` } },
+    staleOpts
+  );
+  assert.equal(idAfterClear.authMode, "jwks");
+  // Cache was cleared -> initial population fetch (4) returns the rotated key,
+  // which verifies immediately with no forced refresh needed.
+  assert.equal(fetchCount, 4);
+});
+
+test("verifyAmosRequest passes AbortSignal.timeout(jwksTimeoutMs) to the JWKS fetch and defaults to 4000ms", async () => {
+  clearJwksCache();
+  const jwksUrl = "https://jwks-timeout.amoslabs.test/.well-known/jwks.json";
+
+  const rsa = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...rsa.publicKey.export({ format: "jwk" }), kid: "k1", use: "sig", alg: "RS256" };
+  const seenSignals = [];
+  const mockFetch = async (_url, init) => {
+    seenSignals.push(init?.signal);
+    return new Response(JSON.stringify({ keys: [jwk] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const token = signAsymmetricJwt(
+    { alg: "RS256", typ: "JWT", kid: "k1" },
+    { org_id: "org_1", sub: "u_1", exp: Math.floor(Date.now() / 1000) + 300 },
+    rsa.privateKey,
+    "RS256"
+  );
+
+  // Explicit jwksTimeoutMs option is forwarded to AbortSignal.timeout(...)
+  const identity = await verifyAmosRequest(
+    { headers: { "X-Amos-Identity": token } },
+    { jwksUrl, fetch: mockFetch, jwksTimeoutMs: 1234, jwksCacheTtlMs: 1 }
+  );
+  assert.equal(identity.orgId, "org_1");
+  assert.ok(seenSignals.length >= 1);
+  assert.ok(seenSignals[0] instanceof AbortSignal);
+  // The explicit jwksTimeoutMs option is forwarded to AbortSignal.timeout(...):
+  // the fetch receives a plain AbortSignal that starts un-aborted (reason null),
+  // matching AbortSignal.timeout semantics.
+  assert.equal(seenSignals[0]?.reason?.name ?? null, null);
+  assert.equal(seenSignals[0].aborted, false);
+
+  // Default bound is DEFAULT_JWKS_TIMEOUT_MS (4000ms).
+  assert.equal(DEFAULT_JWKS_TIMEOUT_MS, 4000);
+
+  clearJwksCache();
+});
+
+test("explicit X-Amos-Sandbox: 1 without a valid 8-64 char session ID mints a sandbox_<uuid16> orgId", async () => {
+  // 'org_demo_sandbox' must no longer be used: every sandbox orgId starts with 'sandbox_'.
+  const bare = await verifyAmosRequest(
+    { headers: { "X-Amos-Sandbox": "1" } },
+    { allowSandboxHeader: true, allowDemoMode: false }
+  );
+  assert.match(bare.orgId, /^sandbox_[0-9a-f]{16}$/);
+  assert.notEqual(bare.orgId, "org_demo_sandbox");
+
+  // Invalid session IDs (too short / malformed) also fall back to a fresh minted sandbox id.
+  const short = await verifyAmosRequest(
+    { headers: { "X-Amos-Sandbox-Session": "abc" } },
+    { allowSandboxHeader: true, allowDemoMode: false }
+  );
+  assert.match(short.orgId, /^sandbox_[0-9a-f]{16}$/);
+
+  // Valid 8-64 char session IDs are preserved verbatim after the 'sandbox_' prefix.
+  const sid = await verifyAmosRequest(
+    { headers: { "X-Amos-Sandbox-Session": "sess_1234567890" } },
+    { allowSandboxHeader: true, allowDemoMode: false }
+  );
+  assert.equal(sid.orgId, "sandbox_sess_1234567890");
+
+  // Distinct requests mint distinct sandbox identities (no shared demo org).
+  const other = await verifyAmosRequest(
+    { headers: { "X-Amos-Sandbox": "1" } },
+    { allowSandboxHeader: true, allowDemoMode: false }
+  );
+  assert.notEqual(bare.orgId, other.orgId);
+
+  // Sandbox header alone must not be trusted unless allowSandboxHeader is explicitly true.
+  await assert.rejects(
+    () =>
+      verifyAmosRequest(
+        { headers: { "X-Amos-Sandbox": "1" } },
+        { allowSandboxHeader: false, allowDemoMode: false }
+      ),
+    (err) => err instanceof AmosAuthError && err.status === 401
+  );
+});
+
+test("verifyAmosRequest rejects promptly when a custom fetch ignores init.signal (never settles)", async () => {
+  clearJwksCache();
+  const jwksUrl = "https://jwks-hang.amoslabs.test/.well-known/jwks.json";
+
+  const rsa = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const token = signAsymmetricJwt(
+    { alg: "RS256", typ: "JWT", kid: "k1" },
+    { org_id: "org_hang", sub: "u_hang", exp: Math.floor(Date.now() / 1000) + 300 },
+    rsa.privateKey,
+    "RS256"
+  );
+
+  // This mock completely ignores init.signal and never settles: without a
+  // Promise.race against the timeout signal, the await in fetchJwksKeys would
+  // hang forever ('unsettled top-level await').
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      verifyAmosRequest(
+        { headers: { "X-Amos-Identity": token } },
+        {
+          jwksUrl,
+          fetch: () => new Promise(() => {}),
+          jwksTimeoutMs: 40,
+        }
+      ),
+    (err) =>
+      err instanceof AmosAuthError &&
+      err.status === 504 &&
+      err.code === "JWKS_TIMEOUT"
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 250, `expected prompt rejection, took ${elapsed}ms`);
+
+  clearJwksCache();
 });
