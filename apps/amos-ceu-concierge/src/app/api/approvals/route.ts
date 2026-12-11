@@ -7,9 +7,14 @@ import {
   APP_SLUG,
   AmosAuthError,
   getDb,
+  internalErrorResponse,
   jsonWithSession,
   resolveRequestSession,
 } from "../../../lib/amos.ts";
+import {
+  isPlainJsonObject,
+  parseApprovalDecision,
+} from "../../../lib/validation.ts";
 import {
   approvalRecordToItem,
   ensureOrgSeeded,
@@ -60,7 +65,7 @@ export async function GET(
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(err, "Could not list approval records.");
   }
 }
 
@@ -71,7 +76,15 @@ export async function POST(request: Request): Promise<Response> {
 
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { ok: false, error: "Invalid JSON payload." },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed;
     } catch {
       return jsonWithSession(
         { ok: false, error: "Invalid JSON payload." },
@@ -173,7 +186,7 @@ export async function POST(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(err, "Could not create approval request.");
   }
 }
 
@@ -183,7 +196,15 @@ export async function PATCH(request: Request): Promise<Response> {
 
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { ok: false, error: "Invalid JSON payload." },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed;
     } catch {
       return jsonWithSession(
         { ok: false, error: "Invalid JSON payload." },
@@ -199,17 +220,9 @@ export async function PATCH(request: Request): Promise<Response> {
           ? body.approvalId.trim()
           : "";
     const rawDecision = body.decision ?? body.action;
-    const decision: ApprovalDecisionInput | null =
-      rawDecision === "approved" ||
-      rawDecision === "approve" ||
-      rawDecision === "denied" ||
-      rawDecision === "deny"
-        ? rawDecision
-        : rawDecision === "approve_reminder"
-          ? "approved"
-          : rawDecision === "reject_reminder" || rawDecision === "reject"
-            ? "denied"
-            : null;
+    const decision: ApprovalDecisionInput | null = parseApprovalDecision(
+      rawDecision
+    );
 
     if (!id || !decision) {
       return jsonWithSession(
@@ -278,6 +291,6 @@ export async function PATCH(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(err, "Could not resolve approval decision.");
   }
 }

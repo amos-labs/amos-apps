@@ -1,8 +1,13 @@
 import {
   AmosAuthError,
+  internalErrorResponse,
   jsonWithSession,
   resolveRequestSession,
 } from "../../../lib/amos.ts";
+import {
+  isPlainJsonObject,
+  parseApprovalDecision,
+} from "../../../lib/validation.ts";
 import {
   CAMPAIGN_SEGMENTS,
   draftCampaignForOrg,
@@ -32,7 +37,7 @@ export async function GET(
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(err, "Could not load campaigns.");
   }
 }
 
@@ -42,7 +47,15 @@ export async function POST(request: Request): Promise<Response> {
 
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { error: "Invalid JSON payload." },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed;
     } catch {
       return jsonWithSession(
         { error: "Invalid JSON payload." },
@@ -124,7 +137,10 @@ export async function POST(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(
+      err,
+      "Could not draft campaign. Verify the JSON payload and field formats."
+    );
   }
 }
 
@@ -134,7 +150,15 @@ export async function PATCH(request: Request): Promise<Response> {
 
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { error: "Invalid JSON payload." },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed;
     } catch {
       return jsonWithSession(
         { error: "Invalid JSON payload." },
@@ -145,13 +169,15 @@ export async function PATCH(request: Request): Promise<Response> {
 
     const id = typeof body.id === "string" ? body.id.trim() : "";
     const action =
-      body.action === "approve" || body.action === "reject"
-        ? body.action
-        : body.decision === "approved"
-          ? "approve"
-          : body.decision === "denied"
-            ? "reject"
-            : null;
+      body.action === "approve"
+        ? "approve"
+        : body.action === "reject"
+          ? "reject"
+          : parseApprovalDecision(body.decision) === "approved"
+            ? "approve"
+            : parseApprovalDecision(body.decision) === "denied"
+              ? "reject"
+              : null;
 
     if (!id || !action) {
       return jsonWithSession(
@@ -228,6 +254,9 @@ export async function PATCH(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(
+      err,
+      "Could not resolve campaign. Verify the JSON payload and field formats."
+    );
   }
 }

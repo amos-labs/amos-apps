@@ -1,5 +1,6 @@
 import {
   AmosAuthError,
+  internalErrorResponse,
   jsonWithSession,
   resolveRequestSession,
 } from "../../../../lib/amos.ts";
@@ -44,6 +45,9 @@ export async function GET(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(
+      err,
+      "Could not generate renewal binder."
+    );
   }
 }

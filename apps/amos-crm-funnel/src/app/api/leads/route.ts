@@ -1,8 +1,14 @@
 import {
   AmosAuthError,
+  internalErrorResponse,
   jsonWithSession,
   resolveRequestSession,
 } from "../../../lib/amos.ts";
+import {
+  isPlainJsonObject,
+  isValidEmail,
+  parseNonNegativeFiniteNumber,
+} from "../../../lib/validation.ts";
 import {
   CAMPAIGN_SEGMENTS,
   LEAD_SOURCES,
@@ -60,7 +66,7 @@ export async function GET(
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(err, "Could not load funnel leads.");
   }
 }
 
@@ -70,7 +76,15 @@ export async function POST(request: Request): Promise<Response> {
 
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { error: "Invalid JSON payload." },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed;
     } catch {
       return jsonWithSession(
         { error: "Invalid JSON payload." },
@@ -82,16 +96,26 @@ export async function POST(request: Request): Promise<Response> {
     const name = typeof body.name === "string" ? body.name.trim() : "";
     const email = typeof body.email === "string" ? body.email.trim() : "";
     const company = typeof body.company === "string" ? body.company.trim() : "";
-    const value = Number(body.value ?? 0);
 
-    if (!name || !email || !company) {
+    if (!name || !company) {
       return jsonWithSession(
         { error: "Fields 'name', 'email', and 'company' are required." },
         session,
         { status: 400 }
       );
     }
-    if (!Number.isFinite(value) || value < 0) {
+    if (!isValidEmail(email)) {
+      return jsonWithSession(
+        { error: "Field 'email' must be a valid email address." },
+        session,
+        { status: 400 }
+      );
+    }
+    const value =
+      body.value === undefined || body.value === null
+        ? 0
+        : parseNonNegativeFiniteNumber(body.value);
+    if (value === null || !Number.isFinite(value) || value < 0) {
       return jsonWithSession(
         { error: "Field 'value' must be a non-negative number." },
         session,
@@ -147,7 +171,10 @@ export async function POST(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(
+      err,
+      "Could not save lead. Verify the JSON payload and field formats."
+    );
   }
 }
 
@@ -157,7 +184,15 @@ export async function PATCH(request: Request): Promise<Response> {
 
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { error: "Invalid JSON payload." },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed;
     } catch {
       return jsonWithSession(
         { error: "Invalid JSON payload." },
@@ -186,7 +221,18 @@ export async function PATCH(request: Request): Promise<Response> {
         ? (body.source as LeadSource)
         : undefined;
     const advanceStage = Boolean(body.advanceStage);
-    const value = body.value !== undefined ? Number(body.value) : undefined;
+    let value: number | undefined;
+    if (body.value !== undefined && body.value !== null) {
+      const parsedValue = parseNonNegativeFiniteNumber(body.value);
+      if (parsedValue === null) {
+        return jsonWithSession(
+          { error: "Field 'value' must be a non-negative number." },
+          session,
+          { status: 400 }
+        );
+      }
+      value = parsedValue;
+    }
     const notes = typeof body.notes === "string" ? body.notes : undefined;
     const actor =
       typeof body.actor === "string" && body.actor.trim()
@@ -222,6 +268,9 @@ export async function PATCH(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(
+      err,
+      "Could not update lead. Verify the JSON payload and field formats."
+    );
   }
 }

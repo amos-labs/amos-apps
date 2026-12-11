@@ -1,9 +1,14 @@
 import {
   AmosAuthError,
+  internalErrorResponse,
   jsonWithSession,
   resolveRequestSession,
 } from "../../../../lib/amos.ts";
 import { logCompletedCreditForOrg } from "../../../../lib/store.ts";
+import {
+  isPlainJsonObject,
+  isValidPositiveHours,
+} from "../../../../lib/validation.ts";
 import type { LogCreditInput } from "../../../../lib/types.ts";
 
 interface LogCreditRequest extends Partial<LogCreditInput> {
@@ -16,7 +21,15 @@ export async function POST(request: Request): Promise<Response> {
 
     let body: LogCreditRequest;
     try {
-      body = (await request.json()) as LogCreditRequest;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { ok: false, error: "Invalid JSON payload" },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed as LogCreditRequest;
     } catch {
       return jsonWithSession(
         { ok: false, error: "Invalid JSON payload" },
@@ -29,14 +42,13 @@ export async function POST(request: Request): Promise<Response> {
       !body.licenseId?.trim() ||
       !body.title?.trim() ||
       !body.provider?.trim() ||
-      body.hours === undefined ||
-      Number(body.hours) <= 0
+      !isValidPositiveHours(body.hours)
     ) {
       return jsonWithSession(
         {
           ok: false,
           error:
-            "Missing required fields: licenseId, title, provider, and positive hours are required.",
+            "Missing required fields: licenseId, title, provider, and hours between 0 and 1000 are required.",
         },
         session,
         { status: 400 }
@@ -52,7 +64,7 @@ export async function POST(request: Request): Promise<Response> {
         accreditor: body.accreditor,
         certificateNumber: body.certificateNumber,
         completedDate: body.completedDate,
-        hours: Number(body.hours),
+        hours: body.hours,
         topicTags: Array.isArray(body.topicTags) ? body.topicTags : [],
       },
       session.actor
@@ -80,12 +92,9 @@ export async function POST(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    return Response.json(
-      {
-        ok: false,
-        error: err instanceof Error ? err.message : "Invalid JSON payload",
-      },
-      { status: 400 }
+    return internalErrorResponse(
+      err,
+      "Could not log credit. Verify the JSON payload and field formats."
     );
   }
 }
