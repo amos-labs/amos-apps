@@ -18,6 +18,10 @@ import {
 } from "@amos/app-sdk";
 import { APP_SLUG, DEMO_ORG_ID, ensureAppSchema, getDb } from "./amos.ts";
 import {
+  isValidNonNegativeAmount,
+  isValidPositiveHours,
+} from "./validation.ts";
+import {
   PROFESSIONS,
   type ApprovalItem,
   type ApprovalType,
@@ -1019,17 +1023,34 @@ export async function addLicenseForOrg(
     : "Nursing";
 
   const mandatoryTopics: MandatoryTopicRequirement[] = (
-    input.mandatoryTopics ?? []
+    Array.isArray(input.mandatoryTopics) ? input.mandatoryTopics : []
   )
-    .filter((t) => t.topic.trim().length > 0 && t.requiredHours > 0)
+    .filter(
+      (t) =>
+        typeof t === "object" &&
+        t !== null &&
+        typeof t.topic === "string" &&
+        t.topic.trim().length > 0 &&
+        isValidPositiveHours(t.requiredHours)
+    )
     .map((t) => ({
       id: `${input.state.toLowerCase()}-${slugifyTopic(t.topic)}`,
       topic: t.topic.trim(),
-      requiredHours: Number(t.requiredHours),
+      requiredHours: t.requiredHours,
       description:
         t.description?.trim() ||
         `Mandatory ${input.state.toUpperCase()} specialty/ethics CE requirement.`,
     }));
+
+  if (
+    !isValidPositiveHours(input.requiredTotalHours) ||
+    (input.renewalFeeUsd !== undefined &&
+      !isValidNonNegativeAmount(input.renewalFeeUsd))
+  ) {
+    throw new Error(
+      "requiredTotalHours must be a finite number between 0 and 1000 and renewalFeeUsd must be a finite non-negative number."
+    );
+  }
 
   const stateCode = input.state.trim().toUpperCase().slice(0, 2);
   const newRecord: LicenseRecord = {
@@ -1044,10 +1065,10 @@ export async function addLicenseForOrg(
     licenseNumber: input.licenseNumber.trim().toUpperCase(),
     cycleStartDate: dateOffsetIso(-365),
     expirationDate: input.expirationDate,
-    requiredTotalHours: Math.max(1, Number(input.requiredTotalHours)),
+    requiredTotalHours: input.requiredTotalHours,
     mandatoryTopics,
     credits: [],
-    renewalFeeUsd: Number(input.renewalFeeUsd ?? 95),
+    renewalFeeUsd: input.renewalFeeUsd ?? 95,
     latePenaltyNote:
       input.latePenaltyNote?.trim() ||
       "Late renewal fees and temporary license suspension apply after expiration date.",
@@ -1125,10 +1146,14 @@ export async function logCompletedCreditForOrg(
   );
   if (!target) return null;
 
-  const hours = Number(input.hours);
-  if (!Number.isFinite(hours) || hours <= 0) {
-    throw new Error("Credit hours must be a positive number.");
+  if (
+    !isValidNonNegativeAmount(input.hours) ||
+    !isValidPositiveHours(input.hours)
+  ) {
+    throw new Error("Credit hours must be a finite number between 0 and 1000.");
   }
+
+  const creditHours = input.hours;
 
   const credit: CompletedCredit = {
     id: `crd-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`,
@@ -1139,7 +1164,7 @@ export async function logCompletedCreditForOrg(
       input.certificateNumber?.trim() ||
       `CERT-${target.state}-${Math.floor(100000 + Math.random() * 900000)}`,
     completedDate: input.completedDate || dateOffsetIso(0),
-    hours: Number(hours.toFixed(2)),
+    hours: Number(creditHours.toFixed(2)),
     topicTags:
       input.topicTags && input.topicTags.length > 0
         ? input.topicTags.map((t) => t.trim()).filter(Boolean)

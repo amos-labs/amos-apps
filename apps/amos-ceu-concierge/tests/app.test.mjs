@@ -868,3 +868,259 @@ describe("5. MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
     assert.equal(errPayload.error.code, -32601);
   });
 });
+
+describe("6. Hardened numeric, email, approval-decision and JSON payload validation", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  const authHeadersFor = (orgId) => ({
+    Authorization: `Bearer ${makeToken({ org_id: orgId })}`,
+  });
+
+  const validLicenseBody = (overrides = {}) => ({
+    holderName: "Maya Lin, CPA",
+    holderEmail: "mlin@harborcpa.example",
+    organization: "Harbor CPA",
+    profession: "CPA",
+    credentialTitle: "Certified Public Accountant",
+    state: "CA",
+    boardName: "California Board of Accountancy",
+    licenseNumber: "CA-CPA-884120",
+    expirationDate: "2026-12-31",
+    requiredTotalHours: 80,
+    mandatoryTopics: [{ topic: "California Ethics", requiredHours: 4 }],
+    ...overrides,
+  });
+
+  it("rejects 'abc'/NaN/Infinity/negative requiredTotalHours and mandatoryTopics[].requiredHours with 400", async () => {
+    const authHeaders = authHeadersFor("org_hardening_hours");
+    const badHourCases = [
+      "abc",
+      -10,
+      1001, // exceeds the <= 1000 ceiling
+    ];
+    for (const badHours of badHourCases) {
+      const res = await licensesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/licenses",
+          "POST",
+          validLicenseBody({ requiredTotalHours: badHours }),
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `requiredTotalHours=${JSON.stringify(badHours)}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /requiredTotalHours/);
+    }
+
+    for (const badTopicHours of ["abc", -1, 1001]) {
+      const res = await licensesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/licenses",
+          "POST",
+          validLicenseBody({
+            mandatoryTopics: [{ topic: "California Ethics", requiredHours: badTopicHours }],
+          }),
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `topic requiredHours=${JSON.stringify(badTopicHours)}`);
+      const body = await res.json();
+      assert.match(body.error, /requiredHours/);
+    }
+
+    // NaN / Infinity literals are not valid JSON; the route must answer with a
+    // structured 400 (parse failure) rather than throwing a 500.
+    for (const raw of [
+      '{"holderName":"NaN Person","holderEmail":"nan@example.com","expirationDate":"2026-12-31","requiredTotalHours":NaN}',
+      '{"holderName":"Inf Person","holderEmail":"inf@example.com","expirationDate":"2026-12-31","requiredTotalHours":Infinity}',
+    ]) {
+      const res = await licensesPost(
+        new Request("http://localhost:3000/api/licenses", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: raw,
+        })
+      );
+      assert.equal(res.status, 400, `NaN/Inf body status ${res.status}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /JSON/i);
+    }
+  });
+
+  it("rejects non-finite/negative renewalFeeUsd, invalid holderEmail and unparseable expirationDate with 400", async () => {
+    const authHeaders = authHeadersFor("org_hardening_fee");
+    for (const badFee of ["abc", -5, 1e21]) {
+      const res = await licensesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/licenses",
+          "POST",
+          validLicenseBody({ renewalFeeUsd: badFee }),
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `renewalFeeUsd=${JSON.stringify(badFee)}`);
+      const body = await res.json();
+      assert.match(body.error, /renewalFeeUsd/);
+    }
+
+    // renewalFeeUsd = 0 is valid (>= 0 boundary)
+    const zeroFee = await licensesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/licenses",
+        "POST",
+        validLicenseBody({ licenseNumber: "CA-CPA-884121", renewalFeeUsd: 0 }),
+        authHeaders
+      )
+    );
+    assert.equal(zeroFee.status, 201);
+
+    for (const badEmail of ["not-an-email", "missing@tld", "a@b", ""]) {
+      const res = await licensesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/licenses",
+          "POST",
+          validLicenseBody({ licenseNumber: `CA-CPA-88${Math.abs(badEmail.length) * 7 + 100}`, holderEmail: badEmail }),
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `holderEmail=${JSON.stringify(badEmail)}`);
+    }
+
+    for (const badExpiry of ["not-a-date", "31/12/2026", ""]) {
+      const res = await licensesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/licenses",
+          "POST",
+          validLicenseBody({ licenseNumber: `CA-CPA-88${badExpiry.length}4120`, expirationDate: badExpiry }),
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `expirationDate=${JSON.stringify(badExpiry)}`);
+    }
+
+    // Credits route rejects bad hours
+    const listRes = await licensesGet(
+      new Request("http://localhost:3000/api/licenses", { headers: authHeaders })
+    );
+    const listJson = await listRes.json();
+    const licenseId = listJson.licenses[0].id;
+    for (const badHours of ["abc", -3, 1001]) {
+      const res = await creditsPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/licenses/credits",
+          "POST",
+          { licenseId, title: "Ethics", provider: "CalCPA", hours: badHours },
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `credit hours=${JSON.stringify(badHours)}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /hours/i);
+    }
+  });
+
+  it("rejects null/array/malformed JSON bodies with HTTP 400 instead of throwing", async () => {
+    const authHeaders = authHeadersFor("org_hardening_json");
+    for (const raw of ["null", "[1,2,3]", '"just-a-string"', "{oops"]) {
+      const res = await licensesPost(
+        new Request("http://localhost:3000/api/licenses", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: raw,
+        })
+      );
+      assert.equal(res.status, 400, `body=${raw}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /JSON/i);
+    }
+
+    for (const raw of ["null", "[1,2,3]"]) {
+      const res = await approvalsPatch(
+        new Request("http://localhost:3000/api/approvals", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: raw,
+        })
+      );
+      assert.equal(res.status, 400, `approvals body=${raw}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /JSON/i);
+    }
+  });
+
+  it("strictly validates approval decisions (never 'constructor', never defaults to approved)", async () => {
+    const authHeaders = authHeadersFor("org_hardening_decision");
+    // Queue a reminder approval against a real license
+    const createRes = await licensesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/licenses",
+        "POST",
+        validLicenseBody({ licenseNumber: "CA-CPA-990001" }),
+        authHeaders
+      )
+    );
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+
+    const queued = await queueReminderApprovalForOrg(
+      "org_hardening_decision",
+      created.license.id,
+      { actor: "AMOS Compliance Agent", authHeaders }
+    );
+    assert.ok(queued);
+
+    for (const badDecision of ["constructor", "__proto__", "toString", "APPROVED", "yes", "", 42, null]) {
+      const res = await approvalsPatch(
+        makeJsonRequest(
+          "http://localhost:3000/api/approvals",
+          "PATCH",
+          { id: queued.approval.id, decision: badDecision },
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `decision=${JSON.stringify(badDecision)}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /decision/i);
+    }
+
+    // Missing decision is never defaulted to 'approved'
+    const missingRes = await approvalsPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        { id: queued.approval.id },
+        authHeaders
+      )
+    );
+    assert.equal(missingRes.status, 400);
+    const missingBody = await missingRes.json();
+    assert.equal(missingBody.ok, false);
+
+    // The approval is still pending (no bad decision mutated it)
+    const stillPending = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals?status=pending", {
+        headers: authHeaders,
+      })
+    );
+    const pending = await stillPending.json();
+    assert.ok(pending.approvals.some((a) => a.id === queued.approval.id));
+
+    // A valid 'denied' decision is still accepted
+    const denyRes = await approvalsPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        { id: queued.approval.id, decision: "denied", approver: "admin@lonestarsurgery.example" },
+        authHeaders
+      )
+    );
+    assert.equal(denyRes.status, 200);
+  });
+});

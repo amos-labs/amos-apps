@@ -75,6 +75,19 @@ function jsonRequest(url, method, body, headers = {}) {
   });
 }
 
+// JSON.stringify would turn NaN/Infinity into null; send raw JSON bodies to
+// exercise malformed and non-finite payload paths against the route.
+function rawJsonRequest(url, method, rawBody, headers = {}) {
+  return new Request(url, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...headers,
+    },
+    body: rawBody,
+  });
+}
+
 function extractSandboxCookie(res) {
   const setCookie = res.headers.get("set-cookie");
   assert.ok(setCookie, "Expected Set-Cookie header on new sandbox session");
@@ -823,5 +836,208 @@ describe("5. MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
     );
     const unknownJson = await unknownMethod.json();
     assert.equal(unknownJson.error.code, -32601);
+  });
+});
+
+describe("6. Hardened numeric, email, approval-decision and JSON payload validation", () => {
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  const authHeaders = { Authorization: `Bearer ${makeToken()}` };
+
+  function validLeadBody(overrides = {}) {
+    return {
+      name: "Harper Boundary",
+      email: "harper@boundary.example",
+      company: "Boundary Roofing Co",
+      value: 1200,
+      ...overrides,
+    };
+  }
+
+  it("POST /api/leads rejects invalid emails and non-finite/negative values with structured 400", async () => {
+    for (const badEmail of ["not-an-email", "missing@tld", "a@b", ""]) {
+      const res = await postLead(
+        jsonRequest(
+          "http://localhost:3000/api/leads",
+          "POST",
+          validLeadBody({ email: badEmail }),
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `email=${JSON.stringify(badEmail)}`);
+      const body = await res.json();
+      assert.match(body.error, /email/);
+    }
+
+    for (const badValue of ["abc", -5, "Infinity", "-Infinity"]) {
+      const res = await postLead(
+        jsonRequest(
+          "http://localhost:3000/api/leads",
+          "POST",
+          validLeadBody({ value: badValue }),
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `value=${JSON.stringify(badValue)}`);
+      const body = await res.json();
+      assert.match(body.error, /value/);
+    }
+
+    // Literal NaN / Infinity / -Infinity tokens are invalid per RFC 8259 and
+    // must produce a structured 400, not a 500 crash.
+    for (const literal of ["NaN", "Infinity", "-Infinity"]) {
+      const res = await postLead(
+        rawJsonRequest(
+          "http://localhost:3000/api/leads",
+          "POST",
+          JSON.stringify(validLeadBody({ value: literal })).replace(
+            `"${literal}"`,
+            literal
+          ),
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `value=${literal}`);
+      const body = await res.json();
+      assert.ok(typeof body.error === "string" && body.error.length > 0);
+    }
+
+    // value = 0 is a valid non-negative boundary
+    const zeroRes = await postLead(
+      jsonRequest(
+        "http://localhost:3000/api/leads",
+        "POST",
+        validLeadBody({ value: 0 }),
+        authHeaders
+      )
+    );
+    assert.equal(zeroRes.status, 201);
+  });
+
+  it("PATCH /api/leads rejects non-finite/negative value and non-object payloads with 400", async () => {
+    const createRes = await postLead(
+      jsonRequest(
+        "http://localhost:3000/api/leads",
+        "POST",
+        validLeadBody(),
+        authHeaders
+      )
+    );
+    assert.equal(createRes.status, 201);
+    const leadId = (await createRes.json()).lead.id;
+
+    for (const badValue of ["abc", -1, "NaN", "Infinity"]) {
+      const res = await patchLead(
+        jsonRequest(
+          "http://localhost:3000/api/leads",
+          "PATCH",
+          { id: leadId, value: badValue },
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `value=${JSON.stringify(badValue)}`);
+      const body = await res.json();
+      assert.match(body.error, /value/);
+    }
+
+    // Array and null payloads are not plain objects -> 400, never a crash
+    const arrRes = await patchLead(
+      new Request("http://localhost:3000/api/leads", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify([1, 2, 3]),
+      })
+    );
+    assert.equal(arrRes.status, 400);
+    const nullRes = await patchLead(
+      new Request("http://localhost:3000/api/leads", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: "null",
+      })
+    );
+    assert.equal(nullRes.status, 400);
+  });
+
+  it("strictly validates approval decisions (never 'constructor', never defaults to approved)", async () => {
+    const createRes = await postApprovals(
+      jsonRequest(
+        "http://localhost:3000/api/approvals",
+        "POST",
+        {
+          title: "Boundary Approval",
+          summary: "Boundary decision test",
+          payload: { amount: 42 },
+        },
+        authHeaders
+      )
+    );
+    assert.equal(createRes.status, 201);
+    const approvalId = (await createRes.json()).approval.id;
+
+    for (const badDecision of [
+      "constructor",
+      "__proto__",
+      "APPROVED",
+      "",
+      123,
+      { value: "approved" },
+    ]) {
+      const res = await patchApprovals(
+        jsonRequest(
+          "http://localhost:3000/api/approvals",
+          "PATCH",
+          { id: approvalId, decision: badDecision },
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `decision=${JSON.stringify(badDecision)}`);
+      const body = await res.json();
+      assert.match(body.error, /decision/i);
+    }
+
+    // Missing decision also fails closed with 400
+    const missingRes = await patchApprovals(
+      jsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        { id: approvalId },
+        authHeaders
+      )
+    );
+    assert.equal(missingRes.status, 400);
+  });
+
+  it("campaign PATCH rejects unknown actions with structured 400", async () => {
+    const draftRes = await postCampaign(
+      jsonRequest(
+        "http://localhost:3000/api/campaigns",
+        "POST",
+        {
+          name: "Boundary Campaign",
+          subject: "Boundary offer subject",
+          bodyPreview: "Boundary offer body",
+          segment: "all_leads",
+        },
+        authHeaders
+      )
+    );
+    assert.equal(draftRes.status, 201);
+    const campaignId = (await draftRes.json()).campaign.id;
+
+    for (const badAction of ["approve_all", "constructor", "", 42]) {
+      const res = await patchCampaign(
+        jsonRequest(
+          "http://localhost:3000/api/campaigns",
+          "PATCH",
+          { id: campaignId, action: badAction },
+          authHeaders
+        )
+      );
+      assert.equal(res.status, 400, `action=${JSON.stringify(badAction)}`);
+      const body = await res.json();
+      assert.match(body.error, /action/i);
+    }
   });
 });

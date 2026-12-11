@@ -1,15 +1,19 @@
 import {
   createApprovalRequest,
-  type ApprovalDecisionInput,
   type ApprovalStatus,
 } from "@amos/app-sdk";
 import {
   APP_SLUG,
   AmosAuthError,
   getDb,
+  internalErrorResponse,
   jsonWithSession,
   resolveRequestSession,
 } from "../../../lib/amos.ts";
+import {
+  isPlainJsonObject,
+  parseApprovalDecision,
+} from "../../../lib/validation.ts";
 import {
   ensureOrgSeeded,
   listApprovalsForOrg,
@@ -57,7 +61,7 @@ export async function GET(
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(err, "Could not list approvals.");
   }
 }
 
@@ -68,7 +72,15 @@ export async function POST(request: Request): Promise<Response> {
 
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { ok: false, error: "Invalid JSON payload." },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed;
     } catch {
       return jsonWithSession(
         { ok: false, error: "Invalid JSON payload." },
@@ -137,7 +149,10 @@ export async function POST(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(
+      err,
+      "Could not create approval request. Verify the JSON payload and field formats."
+    );
   }
 }
 
@@ -147,7 +162,15 @@ export async function PATCH(request: Request): Promise<Response> {
 
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      const parsed: unknown = await request.json();
+      if (!isPlainJsonObject(parsed)) {
+        return jsonWithSession(
+          { ok: false, error: "Invalid JSON payload." },
+          session,
+          { status: 400 }
+        );
+      }
+      body = parsed;
     } catch {
       return jsonWithSession(
         { ok: false, error: "Invalid JSON payload." },
@@ -163,15 +186,8 @@ export async function PATCH(request: Request): Promise<Response> {
           ? body.approvalId.trim()
           : "";
     const rawDecision = body.decision ?? body.action;
-    const decision: ApprovalDecisionInput | null =
-      rawDecision === "approved" ||
-      rawDecision === "approve" ||
-      rawDecision === "denied" ||
-      rawDecision === "deny"
-        ? rawDecision
-        : rawDecision === "reject"
-          ? "denied"
-          : null;
+    const strictDecision = parseApprovalDecision(rawDecision);
+    const decision = strictDecision;
 
     if (!id || !decision) {
       return jsonWithSession(
@@ -240,6 +256,9 @@ export async function PATCH(request: Request): Promise<Response> {
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return internalErrorResponse(
+      err,
+      "Could not resolve approval. Verify the JSON payload and field formats."
+    );
   }
 }

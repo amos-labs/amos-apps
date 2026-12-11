@@ -15,6 +15,19 @@ import {
 export { AmosAuthError, jsonWithSession, resolveAmosSession };
 export type { AmosDb, ResolvedAmosSession };
 
+/**
+ * Structured JSON error response for unexpected (non-auth) exceptions.
+ * Never re-throws raw exceptions to the caller.
+ */
+export function internalErrorResponse(
+  error: unknown,
+  fallbackMessage = "Internal server error."
+): Response {
+  const message =
+    error instanceof Error && error.message ? error.message : fallbackMessage;
+  return Response.json({ ok: false, error: message }, { status: 500 });
+}
+
 export const APP_SLUG = "amos-ceu-concierge";
 export const APP_NAME = "CEU & License Renewal Concierge";
 export const APP_VERSION = "1.0.0";
