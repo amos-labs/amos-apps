@@ -113,7 +113,7 @@ export async function POST(request: Request): Promise<Response> {
         { status: 400 }
       );
     }
-    body = parsedBody;
+    body = parsedBody as Record<string, unknown>;
   } catch {
     return jsonWithSession(
       { error: "Invalid JSON request body." },
@@ -251,7 +251,7 @@ export async function PATCH(request: Request): Promise<Response> {
         { status: 400 }
       );
     }
-    body = parsedBody;
+    body = parsedBody as Record<string, unknown>;
   } catch {
     return jsonWithSession(
       { error: "Invalid JSON request body." },
