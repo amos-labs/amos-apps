@@ -344,28 +344,21 @@ async function fetchJwksKeys(
 
   let res: Response;
   let doc: Partial<JwksDocument>;
-  // Bound the JWKS fetch with AbortSignal.timeout(jwksTimeoutMs). The signal
-  // starts un-aborted (reason null, aborted false); when the bound is exceeded
-  // it aborts with a DOMException named 'TimeoutError'.
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  // A caller-provided fetchImpl may ignore init.signal (e.g. a test mock like
-  // `() => new Promise(() => {})`), which would otherwise hang this await forever.
-  // RACE the fetch and res.json() against the timeout signal's abort event so the
-  // operation always settles within timeoutMs. The listener is removed in `finally`
-  // so a fast response does not keep the timer/abort listener on the event loop.
-  let onAbort: (() => void) | null = null;
+  // Bound the JWKS fetch with a ref'd timer + AbortController (cleaned up in finally)
+  // so Node 20's event loop stays alive while a custom fetchImpl is pending, and
+  // fast responses immediately clear the timer without lingering handles.
+  const controller = new AbortController();
+  const timeoutSignal = controller.signal;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<never>((_, reject) => {
-    onAbort = () =>
-      reject(
-        timeoutSignal.reason instanceof Error
-          ? timeoutSignal.reason
-          : new Error("AMOS JWKS fetch timed out")
+    timeoutTimer = setTimeout(() => {
+      const timeoutErr = new DOMException(
+        `AMOS JWKS fetch timed out after ${timeoutMs}ms`,
+        "TimeoutError"
       );
-    if (timeoutSignal.aborted) {
-      onAbort();
-    } else {
-      timeoutSignal.addEventListener("abort", onAbort, { once: true });
-    }
+      controller.abort(timeoutErr);
+      reject(timeoutErr);
+    }, timeoutMs);
   });
   try {
     try {
@@ -389,8 +382,8 @@ async function fetchJwksKeys(
       }
       doc = (await Promise.race([res.json(), timeoutPromise])) as Partial<JwksDocument>;
     } finally {
-      if (onAbort) {
-        timeoutSignal.removeEventListener("abort", onAbort);
+      if (timeoutTimer !== null) {
+        clearTimeout(timeoutTimer);
       }
     }
   } catch (err) {
