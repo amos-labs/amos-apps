@@ -165,7 +165,10 @@ export function setDbForTesting(customDb: AmosDb | null): void {
 export function ensureAppSchema(): Promise<unknown> {
   const db = getDb();
   if (!schemaReadyPromise) {
-    schemaReadyPromise = db.ensureSchema();
+    schemaReadyPromise = db.ensureSchema().catch((err) => {
+      schemaReadyPromise = null;
+      throw err;
+    });
   }
   return schemaReadyPromise;
 }

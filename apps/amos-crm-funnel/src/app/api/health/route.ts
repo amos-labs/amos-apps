@@ -32,6 +32,9 @@ export async function GET(
     if (err instanceof AmosAuthError) {
       return err.toResponse();
     }
-    throw err;
+    return Response.json(
+      { ok: false, service: APP_SLUG, error: "health_check_failed" },
+      { status: 503 }
+    );
   }
 }

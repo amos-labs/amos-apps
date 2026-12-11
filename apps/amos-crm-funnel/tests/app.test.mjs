@@ -13,6 +13,7 @@ import {
 } from "@amos/app-sdk";
 
 import { GET as getHealth } from "../src/app/api/health/route.ts";
+import { GET as upGet, HEAD as upHead } from "../src/app/up/route.ts";
 import {
   GET as getLeads,
   POST as postLead,
@@ -38,6 +39,7 @@ import {
   getAgentCard,
   getLlmsTxt,
   setDbForTesting,
+  ensureAppSchema,
 } from "../src/lib/amos.ts";
 import { draftCampaignForOrg } from "../src/lib/store.ts";
 
@@ -1039,5 +1041,73 @@ describe("6. Hardened numeric, email, approval-decision and JSON payload validat
       const body = await res.json();
       assert.match(body.error, /action/i);
     }
+  });
+});
+
+describe("platform liveness, schema recovery, health resilience & security headers", () => {
+  it("GET /up returns 200 plain-text ok with no-store headers", async () => {
+    const res = await upGet();
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("Content-Type"), "text/plain; charset=utf-8");
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    assert.equal(await res.text(), "ok");
+  });
+
+  it("HEAD /up returns 200 with an empty body", async () => {
+    const res = await upHead();
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("Content-Type"), "text/plain; charset=utf-8");
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    assert.equal(await res.text(), "");
+  });
+
+  it("next.config.ts disables poweredByHeader and sets security headers", () => {
+    const src = fs.readFileSync(path.join(ROOT, "next.config.ts"), "utf8");
+    assert.match(src, /poweredByHeader:\s*false/);
+    assert.match(src, /source:\s*["']\/:path\*["']/);
+    assert.match(src, /X-Content-Type-Options/);
+    assert.match(src, /nosniff/);
+    assert.match(src, /Referrer-Policy/);
+    assert.match(src, /strict-origin-when-cross-origin/);
+    assert.match(src, /Permissions-Policy/);
+    assert.match(src, /camera=\(\), microphone=\(\), geolocation=\(\)/);
+    assert.match(src, /Content-Security-Policy/);
+    assert.match(src, /frame-ancestors 'self' https:\/\/\*\.amoslabs\.com/);
+  });
+
+  it("ensureAppSchema retries after a transient schema rejection", async () => {
+    let calls = 0;
+    setDbForTesting({
+      storageMode: "file-dev",
+      async ensureSchema() {
+        calls += 1;
+        if (calls === 1) throw new Error("transient schema failure");
+        return undefined;
+      },
+      async health() {
+        return { ok: true };
+      },
+    });
+    await assert.rejects(ensureAppSchema(), /transient schema failure/);
+    await ensureAppSchema();
+    assert.equal(calls, 2, "schema init must be retried after failure, not cached");
+  });
+
+  it("GET /api/health returns 503 with health_check_failed on schema failure", async () => {
+    setDbForTesting({
+      storageMode: "file-dev",
+      async ensureSchema() {
+        throw new Error("schema boom");
+      },
+      async health() {
+        throw new Error("should not be reached");
+      },
+    });
+    const res = await getHealth(new Request("http://localhost:3000/api/health"));
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.service, "amos-crm-funnel");
+    assert.equal(body.error, "health_check_failed");
   });
 });

@@ -58,7 +58,10 @@ let schemaReadyPromise: Promise<unknown> | null = null;
 
 export function ensureAppSchema(): Promise<unknown> {
   if (!schemaReadyPromise) {
-    schemaReadyPromise = db.ensureSchema();
+    schemaReadyPromise = db.ensureSchema().catch((err) => {
+      schemaReadyPromise = null;
+      throw err;
+    });
   }
   return schemaReadyPromise;
 }
