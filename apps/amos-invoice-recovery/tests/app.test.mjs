@@ -18,6 +18,7 @@ import {
 } from "../src/app/api/invoices/route.ts";
 import {
   GET as approvalsGet,
+  POST as approvalsPost,
   PATCH as approvalsPatch,
 } from "../src/app/api/approvals/route.ts";
 import { GET as receiptsGet } from "../src/app/api/receipts/route.ts";
@@ -649,5 +650,126 @@ describe("Authenticated MCP JSON-RPC 2.0 endpoint (/api/mcp)", () => {
     );
     const unknownJson = await unknownRes.json();
     assert.equal(unknownJson.error.code, -32601);
+  });
+
+  it("rejects non-object JSON bodies (null, arrays, scalars) with HTTP 400 on POST & PATCH /api/invoices", async () => {
+    const token = makeToken({ org_id: "org_body_guard" });
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    for (const badBody of [null, [1, 2, 3], "just-a-string", 42, true]) {
+      const postRes = await invoicesPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/invoices",
+          "POST",
+          badBody,
+          authHeaders
+        )
+      );
+      assert.equal(postRes.status, 400);
+      const postJson = await postRes.json();
+      assert.equal(typeof postJson.error, "string");
+      assert.match(postJson.error, /object/i);
+    }
+
+    for (const badBody of [null, ["approve"], 7, false]) {
+      const patchRes = await invoicesPatch(
+        makeJsonRequest(
+          "http://localhost:3000/api/invoices",
+          "PATCH",
+          badBody,
+          authHeaders
+        )
+      );
+      assert.equal(patchRes.status, 400);
+      const patchJson = await patchRes.json();
+      assert.equal(typeof patchJson.error, "string");
+    }
+  });
+
+  it("validates ?status= on /api/approvals, clamps ?limit=, and never defaults unknown decisions to approved", async () => {
+    const token = makeToken({ org_id: "org_approvals_guard" });
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    // Unknown status -> 400 (never silently ignored)
+    const badStatusRes = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals?status=nonsense", {
+        headers: authHeaders,
+      })
+    );
+    assert.equal(badStatusRes.status, 400);
+
+    // Known status passes validation
+    const okStatusRes = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals?status=pending", {
+        headers: authHeaders,
+      })
+    );
+    assert.equal(okStatusRes.status, 200);
+
+    // limit= clamps NaN/negative/huge values instead of throwing or overflowing
+    for (const limit of ["0", "-5", "not-a-number", "999999"]) {
+      const limitRes = await approvalsGet(
+        new Request(`http://localhost:3000/api/approvals?limit=${encodeURIComponent(limit)}`, {
+          headers: authHeaders,
+        })
+      );
+      assert.equal(limitRes.status, 200);
+      const limitJson = await limitRes.json();
+      assert.ok(Array.isArray(limitJson.approvals));
+      assert.ok(limitJson.approvals.length <= 500);
+    }
+
+    // Missing or unrecognized decision/action -> 400, never defaulted to approval
+    const createRes = await approvalsPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "POST",
+        { title: "Guard test approval", summary: "Never defaulted to approval." },
+        authHeaders
+      )
+    );
+    assert.equal(createRes.status, 201);
+    const createdApproval = await createRes.json();
+    const approvalId = createdApproval.approval?.id ?? createdApproval.id;
+
+    for (const badDecision of [undefined, "maybe", "", 42, { approved: true }]) {
+      const body = badDecision === undefined ? { id: approvalId } : { id: approvalId, decision: badDecision };
+      const patchRes = await approvalsPatch(
+        makeJsonRequest(
+          "http://localhost:3000/api/approvals",
+          "PATCH",
+          body,
+          authHeaders
+        )
+      );
+      assert.equal(patchRes.status, 400);
+      const patchJson = await patchRes.json();
+      assert.equal(patchJson.ok, false);
+      assert.match(patchJson.error, /decision/i);
+    }
+
+    // Fallback key `action` is honored strictly too
+    const actionBadRes = await approvalsPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        { id: approvalId, action: "sounds-fine" },
+        authHeaders
+      )
+    );
+    assert.equal(actionBadRes.status, 400);
+
+    // Approval record is still pending — nothing was implicitly approved
+    const stillPendingRes = await approvalsGet(
+      new Request("http://localhost:3000/api/approvals?status=pending", {
+        headers: authHeaders,
+      })
+    );
+    assert.equal(stillPendingRes.status, 200);
+    const stillPendingJson = await stillPendingRes.json();
+    assert.ok(
+      stillPendingJson.approvals.some((a) => a.id === approvalId),
+      "Unknown decisions must leave the approval pending, never auto-approved"
+    );
   });
 });

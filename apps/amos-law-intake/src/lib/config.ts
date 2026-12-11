@@ -15,19 +15,45 @@ export const DEFAULT_STRIPE_CHECKOUT_URL =
  */
 export const DEFAULT_CLIENT_RETAINER_BASE_URL = "/intake?retainer=1";
 
+/** True when a configured checkout URL is safe to embed in outbound links. */
+export function isSafeCheckoutUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  // Allow same-origin relative paths (e.g. "/intake?retainer=1").
+  if (trimmed.startsWith("/")) {
+    // Reject protocol-relative URLs ("//host/...") which navigate off-origin.
+    return !trimmed.startsWith("//");
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function getStripeCheckoutUrl(): string {
-  return process.env.NEXT_PUBLIC_STRIPE_CHECKOUT_URL || DEFAULT_STRIPE_CHECKOUT_URL;
+  const configured = process.env.NEXT_PUBLIC_STRIPE_CHECKOUT_URL?.trim();
+  return configured && isSafeCheckoutUrl(configured)
+    ? configured
+    : DEFAULT_STRIPE_CHECKOUT_URL;
 }
 
 export function getClientRetainerBaseUrl(): string {
-  return (
-    process.env.NEXT_PUBLIC_FIRM_RETAINER_CHECKOUT_URL ||
-    process.env.FIRM_RETAINER_CHECKOUT_URL ||
-    DEFAULT_CLIENT_RETAINER_BASE_URL
-  );
+  const configured =
+    process.env.NEXT_PUBLIC_FIRM_RETAINER_CHECKOUT_URL?.trim() ||
+    process.env.FIRM_RETAINER_CHECKOUT_URL?.trim();
+  return configured && isSafeCheckoutUrl(configured)
+    ? configured
+    : DEFAULT_CLIENT_RETAINER_BASE_URL;
 }
 
 export function buildMatterRetainerUrl(matterNumber: string, retainerCents: number): string {
+  if (!Number.isFinite(retainerCents) || retainerCents <= 0) {
+    throw new Error(
+      `buildMatterRetainerUrl requires a positive, finite retainer amount (got ${retainerCents})`
+    );
+  }
   const base = getClientRetainerBaseUrl();
   const separator = base.includes("?") ? "&" : "?";
   const amountUsd = Math.round(retainerCents / 100);

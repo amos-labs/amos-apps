@@ -36,6 +36,30 @@ const VALID_STAGES: IntakeStage[] = [
 
 const VALID_URGENCIES: Urgency[] = ["standard", "high", "urgent"];
 
+const CLIENT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CLIENT_EMAIL_MAX_LENGTH = 320;
+
+/** True when a value is a plain JSON object (not null, not an array). */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate an explicitly supplied retainer amount. Returns 400-shaped error text
+ * when the value is present but negative, zero, NaN, or non-finite; null when valid
+ * or not supplied at all.
+ */
+function validateRetainerCents(
+  raw: unknown,
+  field: "estimatedRetainerCents" | "retainerAmountCents"
+): string | null {
+  if (raw === undefined) return null;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    return `${field} must be a positive, finite number of cents when supplied.`;
+  }
+  return null;
+}
+
 export async function GET(request: Request) {
   try {
     const session = await resolveSessionRequest(request);
@@ -77,7 +101,15 @@ export async function POST(request: Request) {
 
   let body: Record<string, unknown>;
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    const parsed: unknown = await request.json();
+    if (!isPlainObject(parsed)) {
+      return jsonWithSession(
+        { ok: false, error: "Invalid JSON request body: expected a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
+    body = parsed;
   } catch {
     return jsonWithSession(
       { ok: false, error: "Invalid JSON request body" },
@@ -98,6 +130,25 @@ export async function POST(request: Request) {
         ok: false,
         error: "clientName, clientEmail, and summary are required fields.",
       },
+      session,
+      { status: 400 }
+    );
+  }
+
+  if (clientEmail.length > CLIENT_EMAIL_MAX_LENGTH || !CLIENT_EMAIL_RE.test(clientEmail)) {
+    return jsonWithSession(
+      { ok: false, error: "clientEmail must be a valid email address." },
+      session,
+      { status: 400 }
+    );
+  }
+
+  const retainerValidationError =
+    validateRetainerCents(body.estimatedRetainerCents, "estimatedRetainerCents") ??
+    validateRetainerCents(body.retainerAmountCents, "retainerAmountCents");
+  if (retainerValidationError) {
+    return jsonWithSession(
+      { ok: false, error: retainerValidationError },
       session,
       { status: 400 }
     );
@@ -170,7 +221,15 @@ export async function PATCH(request: Request) {
 
   let body: Record<string, unknown>;
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    const parsed: unknown = await request.json();
+    if (!isPlainObject(parsed)) {
+      return jsonWithSession(
+        { ok: false, error: "Invalid JSON request body: expected a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
+    body = parsed;
   } catch {
     return jsonWithSession(
       { ok: false, error: "Invalid JSON request body" },
@@ -284,6 +343,15 @@ export async function PATCH(request: Request) {
         if (!intakeId && actionType !== "weekly_digest") {
           return jsonWithSession(
             { ok: false, error: "intakeId is required" },
+            session,
+            { status: 400 }
+          );
+        }
+        const retainerValidationError =
+          validateRetainerCents(body.retainerAmountCents, "retainerAmountCents");
+        if (retainerValidationError) {
+          return jsonWithSession(
+            { ok: false, error: retainerValidationError },
             session,
             { status: 400 }
           );
