@@ -749,3 +749,215 @@ describe("platform liveness, schema recovery, health resilience & security heade
     assert.equal(body.error, "health_check_failed");
   });
 });
+
+describe("Input Validation & Error Handling Hardening", () => {
+  const HARDENING_HEADERS = { "X-Amos-Sandbox-Session": "sess_winback_hardening_1" };
+
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  it("rejects javascript:/data:/http:// or malformed googleReviewUrl with 400", async () => {
+    const created = await opportunitiesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/opportunities",
+        "POST",
+        {
+          type: "missed_call",
+          customerName: "Test Customer",
+          phone: "+1-214-555-0100",
+          businessLocation: "Test Business",
+          serviceType: "Test Service",
+        },
+        HARDENING_HEADERS
+      )
+    );
+    assert.equal(created.status, 201);
+    const { id } = (await created.json()).opportunity;
+    for (const bad of [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "http://example.com/review",
+      "not a url",
+    ]) {
+      const res = await approvalsPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/approvals",
+          "POST",
+          {
+            opportunityId: id,
+            channel: "email",
+            googleReviewUrl: bad,
+          },
+          HARDENING_HEADERS
+        )
+      );
+      const body = await res.json();
+      assert.equal(res.status, 400, `expected 400 for ${bad}`);
+      assert.equal(body.ok, false);
+      assert.match(body.error, /googleReviewUrl/);
+    }
+    const good = await approvalsPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "POST",
+        {
+          opportunityId: id,
+          channel: "email",
+          googleReviewUrl: "https://g.page/r/abc123/review",
+        },
+        HARDENING_HEADERS
+      )
+    );
+    assert.equal(good.status, 201);
+  });
+
+  it("rejects out-of-range reviewRating, amountUsd, ageDays with 400", async () => {
+    const badRating = await opportunitiesPost(
+      makeJsonRequest("http://localhost:3000/api/opportunities", "POST", {
+        type: "missed_call",
+        customerName: "Test Customer",
+        phone: "+1-214-555-0101",
+        businessLocation: "Test Business",
+        serviceType: "Test Service",
+        reviewRating: 9,
+      })
+    );
+    assert.equal(badRating.status, 400);
+    const badAmount = await opportunitiesPost(
+      makeJsonRequest("http://localhost:3000/api/opportunities", "POST", {
+        type: "missed_call",
+        customerName: "Test Customer",
+        phone: "+1-214-555-0102",
+        businessLocation: "Test Business",
+        serviceType: "Test Service",
+        amountUsd: -5,
+      })
+    );
+    assert.equal(badAmount.status, 400);
+    const badAge = await opportunitiesPost(
+      makeJsonRequest("http://localhost:3000/api/opportunities", "POST", {
+        type: "missed_call",
+        customerName: "Test Customer",
+        phone: "+1-214-555-0103",
+        businessLocation: "Test Business",
+        serviceType: "Test Service",
+        ageDays: 40000,
+      })
+    );
+    assert.equal(badAge.status, 400);
+    const good = await opportunitiesPost(
+      makeJsonRequest("http://localhost:3000/api/opportunities", "POST", {
+        type: "missed_call",
+        customerName: "Test Customer",
+        phone: "+1-214-555-0104",
+        businessLocation: "Test Business",
+        serviceType: "Test Service",
+        reviewRating: 5,
+        amountUsd: 100,
+        ageDays: 30,
+      })
+    );
+    assert.equal(good.status, 201);
+  });
+
+  it("rejects invalid email with 400 and clamps excessive limit", async () => {
+    const badEmail = await opportunitiesPost(
+      makeJsonRequest("http://localhost:3000/api/opportunities", "POST", {
+        type: "missed_call",
+        customerName: "Test Customer",
+        phone: "+1-214-555-0105",
+        businessLocation: "Test Business",
+        serviceType: "Test Service",
+        email: "not-an-email",
+      })
+    );
+    assert.equal(badEmail.status, 400);
+    const res = await opportunitiesGet(
+      new Request("http://localhost:3000/api/opportunities?limit=999999")
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(Array.isArray(body.opportunities));
+  });
+
+  it("rejects prototype-key and invalid approval decisions with 400", async () => {
+    const created = await opportunitiesPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/opportunities",
+        "POST",
+        {
+          type: "missed_call",
+          customerName: "Test Customer",
+          phone: "+1-214-555-0106",
+          businessLocation: "Test Business",
+          serviceType: "Test Service",
+        },
+        HARDENING_HEADERS
+      )
+    );
+    const { id } = (await created.json()).opportunity;
+    const queued = await approvalsPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "POST",
+        {
+          opportunityId: id,
+          channel: "email",
+        },
+        HARDENING_HEADERS
+      )
+    );
+    assert.equal(queued.status, 201);
+    const draftId = (await queued.json()).approval.id;
+    for (const bad of ["constructor", "", "maybe", "APPROVED "]) {
+      const res = await approvalsPatch(
+        makeJsonRequest(
+          "http://localhost:3000/api/approvals",
+          "PATCH",
+          {
+            id: draftId,
+            decision: bad,
+          },
+          HARDENING_HEADERS
+        )
+      );
+      assert.equal(res.status, 400, `expected 400 for decision ${JSON.stringify(bad)}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /decision/);
+    }
+    const ok = await approvalsPatch(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "PATCH",
+        {
+          id: draftId,
+          decision: "deny",
+        },
+        HARDENING_HEADERS
+      )
+    );
+    assert.equal(ok.status, 200);
+  });
+
+  it("guards null/array/non-object JSON bodies with 400", async () => {
+    for (const payload of ["null", "[1,2,3]", '"scalar"', "42"]) {
+      const req = new Request("http://localhost:3000/api/opportunities", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      });
+      const res = await opportunitiesPost(req);
+      assert.equal(res.status, 400, `expected 400 for body ${payload}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+    }
+    const patchReq = new Request("http://localhost:3000/api/approvals", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([1]),
+    });
+    const patchRes = await approvalsPatch(patchReq);
+    assert.equal(patchRes.status, 400);
+  });
+});

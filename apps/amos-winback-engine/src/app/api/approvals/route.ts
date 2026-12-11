@@ -9,7 +9,10 @@ import {
   AmosAuthError,
   getDb,
   jsonWithSession,
+  parseLimitParam,
+  readJsonBody,
   resolveRequestSession,
+  validateGoogleReviewUrl,
 } from "../../../lib/amos.ts";
 import {
   ensureOrgInitialized,
@@ -33,12 +36,11 @@ export async function GET(request: Request): Promise<Response> {
 
     const url = new URL(request.url);
     const statusParam = url.searchParams.get("status");
-    const limitParam = url.searchParams.get("limit");
+    const limit = parseLimitParam(url.searchParams.get("limit"));
     const status =
       statusParam && VALID_STATUSES.includes(statusParam as ApprovalStatus)
         ? (statusParam as ApprovalStatus)
         : undefined;
-    const limit = limitParam ? Number(limitParam) : 50;
 
     const approvals = await listApprovalRequests(getDb(), session.orgId, {
       status,
@@ -73,9 +75,24 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const session = await resolveRequestSession(request);
     await ensureOrgInitialized(session.orgId, session.tenantId);
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readJsonBody(request);
+    if (body === null) {
+      return jsonWithSession(
+        { ok: false, error: "Request body must be a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
 
     if (typeof body.opportunityId === "string" && body.opportunityId.trim()) {
+      const reviewUrl = validateGoogleReviewUrl(body.googleReviewUrl);
+      if (reviewUrl instanceof Error) {
+        return jsonWithSession(
+          { ok: false, error: reviewUrl.message },
+          session,
+          { status: 400 }
+        );
+      }
       const channel: Channel = body.channel === "email" ? "email" : "sms";
       const queued = await queueMessageDraft(
         {
@@ -93,10 +110,7 @@ export async function POST(request: Request): Promise<Response> {
             typeof body.offerSummary === "string"
               ? body.offerSummary
               : undefined,
-          googleReviewUrl:
-            typeof body.googleReviewUrl === "string"
-              ? body.googleReviewUrl
-              : undefined,
+          googleReviewUrl: reviewUrl,
         }
       );
       return jsonWithSession(
@@ -185,7 +199,14 @@ export async function PATCH(request: Request): Promise<Response> {
     const session = await resolveRequestSession(request);
     await ensureOrgInitialized(session.orgId, session.tenantId);
 
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readJsonBody(request);
+    if (body === null) {
+      return jsonWithSession(
+        { ok: false, error: "Request body must be a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
     const id =
       typeof body.id === "string"
         ? body.id.trim()
@@ -203,22 +224,27 @@ export async function PATCH(request: Request): Promise<Response> {
       );
     }
 
-    const rawDecision =
+    const rawDecisionInput =
       typeof body.decision === "string" ? body.decision.trim() : "";
-    if (
-      rawDecision !== "approved" &&
-      rawDecision !== "approve" &&
-      rawDecision !== "denied" &&
-      rawDecision !== "deny"
-    ) {
-      return jsonWithSession(
-        {
-          ok: false,
-          error: "decision must be 'approved' or 'denied'.",
-        },
-        session,
-        { status: 400 }
-      );
+    let decision: ApprovalDecisionInput;
+    switch (rawDecisionInput) {
+      case "approved":
+      case "approve":
+        decision = "approved";
+        break;
+      case "denied":
+      case "deny":
+        decision = "denied";
+        break;
+      default:
+        return jsonWithSession(
+          {
+            ok: false,
+            error: "decision must be 'approved' or 'denied'.",
+          },
+          session,
+          { status: 400 }
+        );
     }
 
     const actor =
@@ -250,7 +276,7 @@ export async function PATCH(request: Request): Promise<Response> {
       },
       {
         draftId: id,
-        decision: rawDecision as ApprovalDecisionInput,
+        decision,
         actor,
         rationale,
         editedPayload,

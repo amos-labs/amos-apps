@@ -192,3 +192,189 @@ export function getLlmsTxt(): string {
 }
 
 export { AmosAuthError, jsonWithSession, resolveAmosSession };
+
+export const DEFAULT_LIMIT = 50;
+export const MAX_LIMIT = 200;
+
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Parse and validate a JSON request body. Returns null when the body is not
+ * parseable JSON or is not a plain object (null, arrays, scalars).
+ */
+export async function readJsonBody(
+  request: Request
+): Promise<Record<string, unknown> | null> {
+  let parsed: unknown;
+  try {
+    parsed = await request.json();
+  } catch {
+    return null;
+  }
+  return isPlainObject(parsed) ? parsed : null;
+}
+
+/**
+ * Clamp a ?limit= query param against NaN/negative/excessive values.
+ */
+export function parseLimitParam(raw: string | null): number {
+  if (raw === null || raw.trim() === "") {
+    return DEFAULT_LIMIT;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) {
+    return DEFAULT_LIMIT;
+  }
+  return Math.min(MAX_LIMIT, Math.max(1, Math.floor(value)));
+}
+
+const GOOGLE_REVIEW_URL_RE = /^https:\/\/[^\s]+$/i;
+
+/**
+ * Validate an optional googleReviewUrl. Returns undefined when not provided,
+ * the trimmed https URL when valid, or an error message when invalid.
+ * Rejects javascript:, data:, http://, and malformed URLs.
+ */
+export function validateGoogleReviewUrl(
+  value: unknown
+): string | undefined | Error {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    return new Error("googleReviewUrl must be a string.");
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (!GOOGLE_REVIEW_URL_RE.test(trimmed)) {
+    return new Error("googleReviewUrl must be a valid https:// URL.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return new Error("googleReviewUrl must be a valid https:// URL.");
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname.includes(".")) {
+    return new Error("googleReviewUrl must be a valid https:// URL.");
+  }
+  return trimmed;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
+
+/**
+ * Validate an optional email. Returns undefined when not provided, the
+ * trimmed email when valid, or an error message when invalid.
+ */
+export function validateOptionalEmail(
+  value: unknown
+): string | undefined | Error {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    return new Error("email must be a string.");
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed.length > 320 || !EMAIL_RE.test(trimmed)) {
+    return new Error("email must be a valid email address.");
+  }
+  return trimmed;
+}
+
+/**
+ * Validate an optional amountUsd: must be a finite number > 0.
+ */
+export function validateAmountUsd(
+  value: unknown
+): [number | undefined, Error | null] {
+  if (value === undefined || value === null) {
+    return [undefined, null];
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return [
+      undefined,
+      new Error("amountUsd must be a finite number greater than 0."),
+    ];
+  }
+  return [value, null];
+}
+
+/**
+ * Validate an optional ageDays: must be a finite integer 0..36500.
+ */
+export function validateAgeDays(
+  value: unknown
+): [number | undefined, Error | null] {
+  if (value === undefined || value === null) {
+    return [undefined, null];
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > 36500
+  ) {
+    return [
+      undefined,
+      new Error("ageDays must be an integer between 0 and 36500."),
+    ];
+  }
+  return [value, null];
+}
+
+/**
+ * Validate an optional responseSpeedSec: must be a finite number 0..86400.
+ */
+export function validateResponseSpeedSec(
+  value: unknown
+): [number | undefined, Error | null] {
+  if (value === undefined || value === null) {
+    return [undefined, null];
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > 86400
+  ) {
+    return [
+      undefined,
+      new Error("responseSpeedSec must be a finite number between 0 and 86400."),
+    ];
+  }
+  return [value, null];
+}
+
+/**
+ * Validate an optional reviewRating: must be a finite integer 1..5.
+ */
+export function validateReviewRating(
+  value: unknown
+): [number | undefined, Error | null] {
+  if (value === undefined || value === null) {
+    return [undefined, null];
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > 5
+  ) {
+    return [
+      undefined,
+      new Error("reviewRating must be an integer from 1 to 5."),
+    ];
+  }
+  return [value, null];
+}

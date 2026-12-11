@@ -3,6 +3,7 @@ import {
   AmosAuthError,
   getDb,
   jsonWithSession,
+  parseLimitParam,
   resolveRequestSession,
 } from "../../../lib/amos.ts";
 import { ensureOrgInitialized } from "../../../lib/store.ts";
@@ -15,7 +16,7 @@ export async function GET(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const operation = url.searchParams.get("operation") || undefined;
     const limitParam = url.searchParams.get("limit");
-    const limit = limitParam ? Number(limitParam) : 50;
+    const limit = parseLimitParam(limitParam);
 
     const receipts = await listReceipts(getDb(), session.orgId, {
       operation,

@@ -17,6 +17,141 @@ import type {
   OpportunityType,
 } from "../../../lib/types.ts";
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return (
+    typeof v === "object" && v !== null && !Array.isArray(v) &&
+    Object.getPrototypeOf(v) === Object.prototype
+  );
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readJsonBody(
+  request: Request
+): Promise<Record<string, unknown> | null> {
+  const raw = await request.text();
+  if (!raw.trim()) {
+    return {};
+  }
+  return parseJsonObject(raw);
+}
+
+/** Returns [value, errorMessage]; value is undefined when not provided. */
+function validateGoogleReviewUrl(
+  value: unknown
+): [string | undefined, string | null] {
+  if (value === undefined || value === null || value === "") {
+    return [undefined, null];
+  }
+  if (typeof value !== "string") {
+    return [undefined, "googleReviewUrl must be a string."];
+  }
+  const trimmed = value.trim();
+  if (!/^https:\/\//i.test(trimmed)) {
+    return [undefined, "googleReviewUrl must be an https:// URL."];
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || !parsed.hostname.includes(".")) {
+      return [undefined, "googleReviewUrl must be a valid https:// URL."];
+    }
+  } catch {
+    return [undefined, "googleReviewUrl must be a valid https:// URL."];
+  }
+  return [trimmed, null];
+}
+
+/** Returns [value, errorMessage]; value is undefined when not provided. */
+function validateOptionalEmail(
+  value: unknown
+): [string | undefined, string | null] {
+  if (value === undefined || value === null || value === "") {
+    return [undefined, null];
+  }
+  if (typeof value !== "string" || !EMAIL_RE.test(value.trim())) {
+    return [undefined, "email must be a valid email address."];
+  }
+  return [value.trim(), null];
+}
+
+/** Returns [value, errorMessage]; value is undefined when not provided. */
+function validateAmountUsd(
+  value: unknown
+): [number | undefined, string | null] {
+  if (value === undefined || value === null || value === "") {
+    return [undefined, null];
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) {
+    return [undefined, "amountUsd must be a finite number greater than 0."];
+  }
+  return [num, null];
+}
+
+function validateAgeDays(value: unknown): [number | undefined, string | null] {
+  if (value === undefined || value === null || value === "") {
+    return [undefined, null];
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > 36500) {
+    return [undefined, "ageDays must be a number between 0 and 36500."];
+  }
+  return [num, null];
+}
+
+function validateResponseSpeedSec(
+  value: unknown
+): [number | undefined, string | null] {
+  if (value === undefined || value === null || value === "") {
+    return [undefined, null];
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > 86400) {
+    return [
+      undefined,
+      "responseSpeedSec must be a number between 0 and 86400.",
+    ];
+  }
+  return [num, null];
+}
+
+function validateReviewRating(
+  value: unknown
+): [number | undefined, string | null] {
+  if (value === undefined || value === null || value === "") {
+    return [undefined, null];
+  }
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1 || num > 5) {
+    return [undefined, "reviewRating must be an integer between 1 and 5."];
+  }
+  return [num, null];
+}
+
+function parseLimitParam(
+  raw: string | null,
+  fallback = 50,
+  max = 500
+): number {
+  if (raw === null || raw.trim() === "") {
+    return fallback;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(1, Math.floor(num)));
+}
+
 const VALID_TYPES: OpportunityType[] = [
   "completed_job",
   "dead_quote",
@@ -52,6 +187,7 @@ export async function GET(request: Request): Promise<Response> {
         ? Number(minAgeParam)
         : undefined;
 
+    const limit = parseLimitParam(url.searchParams.get("limit"));
     const snapshot = await getSnapshot(session.orgId, {
       type,
       status,
@@ -63,6 +199,7 @@ export async function GET(request: Request): Promise<Response> {
       {
         ok: true,
         ...snapshot,
+        opportunities: snapshot.opportunities.slice(0, limit),
       },
       session
     );
@@ -86,7 +223,14 @@ export async function GET(request: Request): Promise<Response> {
 export async function POST(request: Request): Promise<Response> {
   try {
     const session = await resolveRequestSession(request);
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readJsonBody(request);
+    if (body === null) {
+      return jsonWithSession(
+        { ok: false, error: "Request body must be a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
     const type = body.type as OpportunityType;
     const customerName =
       typeof body.customerName === "string" ? body.customerName.trim() : "";
@@ -121,6 +265,61 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
+    const [amountUsd, amountError] = validateAmountUsd(body.amountUsd);
+    if (amountError) {
+      return jsonWithSession(
+        { ok: false, error: amountError },
+        session,
+        { status: 400 }
+      );
+    }
+    const [ageDays, ageDaysError] = validateAgeDays(body.ageDays);
+    if (ageDaysError) {
+      return jsonWithSession(
+        { ok: false, error: ageDaysError },
+        session,
+        { status: 400 }
+      );
+    }
+    const [responseSpeedSec, responseSpeedError] = validateResponseSpeedSec(
+      body.responseSpeedSec
+    );
+    if (responseSpeedError) {
+      return jsonWithSession(
+        { ok: false, error: responseSpeedError },
+        session,
+        { status: 400 }
+      );
+    }
+    const [, reviewRatingError] = validateReviewRating(
+      body.reviewRating
+    );
+    if (reviewRatingError) {
+      return jsonWithSession(
+        { ok: false, error: reviewRatingError },
+        session,
+        { status: 400 }
+      );
+    }
+    const [email, emailError] = validateOptionalEmail(body.email);
+    if (emailError) {
+      return jsonWithSession(
+        { ok: false, error: emailError },
+        session,
+        { status: 400 }
+      );
+    }
+    const [googleReviewUrl, googleReviewUrlError] = validateGoogleReviewUrl(
+      body.googleReviewUrl
+    );
+    if (googleReviewUrlError) {
+      return jsonWithSession(
+        { ok: false, error: googleReviewUrlError },
+        session,
+        { status: 400 }
+      );
+    }
+
     const result = await createOpportunity(
       {
         orgId: session.orgId,
@@ -132,19 +331,13 @@ export async function POST(request: Request): Promise<Response> {
         type,
         customerName,
         phone,
-        email: typeof body.email === "string" ? body.email : undefined,
+        email,
         businessLocation,
         serviceType,
-        amountUsd: Number(body.amountUsd ?? 0),
-        ageDays: body.ageDays !== undefined ? Number(body.ageDays) : undefined,
-        responseSpeedSec:
-          body.responseSpeedSec !== undefined
-            ? Number(body.responseSpeedSec)
-            : undefined,
-        googleReviewUrl:
-          typeof body.googleReviewUrl === "string"
-            ? body.googleReviewUrl
-            : undefined,
+        amountUsd: amountUsd ?? 0,
+        ageDays,
+        responseSpeedSec,
+        googleReviewUrl,
         notes: typeof body.notes === "string" ? body.notes : undefined,
         autoQueueDraft: Boolean(body.autoQueueDraft),
         channel: body.channel === "email" ? "email" : "sms",
@@ -172,7 +365,14 @@ export async function POST(request: Request): Promise<Response> {
 export async function PATCH(request: Request): Promise<Response> {
   try {
     const session = await resolveRequestSession(request);
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readJsonBody(request);
+    if (body === null) {
+      return jsonWithSession(
+        { ok: false, error: "Request body must be a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
     const action = typeof body.action === "string" ? body.action : "";
     const opCtx = {
       orgId: session.orgId,
@@ -192,6 +392,16 @@ export async function PATCH(request: Request): Promise<Response> {
         );
       }
       const channel: Channel = body.channel === "email" ? "email" : "sms";
+      const [reviewUrl, reviewUrlError] = validateGoogleReviewUrl(
+        body.googleReviewUrl
+      );
+      if (reviewUrlError) {
+        return jsonWithSession(
+          { ok: false, error: reviewUrlError },
+          session,
+          { status: 400 }
+        );
+      }
       const result = await queueMessageDraft(opCtx, {
         opportunityId,
         channel,
@@ -201,10 +411,7 @@ export async function PATCH(request: Request): Promise<Response> {
           typeof body.offerSummary === "string"
             ? body.offerSummary
             : undefined,
-        googleReviewUrl:
-          typeof body.googleReviewUrl === "string"
-            ? body.googleReviewUrl
-            : undefined,
+        googleReviewUrl: reviewUrl,
         requestedBy:
           body.requestedBy === "amos_mcp" ? "amos_mcp" : "operator_ui",
       });
@@ -273,14 +480,28 @@ export async function PATCH(request: Request): Promise<Response> {
           { status: 400 }
         );
       }
+      const [amountUsd, amountError] = validateAmountUsd(body.amountUsd);
+      if (amountError) {
+        return jsonWithSession(
+          { ok: false, error: amountError },
+          session,
+          { status: 400 }
+        );
+      }
+      const [reviewRating, reviewRatingError] = validateReviewRating(
+        body.reviewRating
+      );
+      if (reviewRatingError) {
+        return jsonWithSession(
+          { ok: false, error: reviewRatingError },
+          session,
+          { status: 400 }
+        );
+      }
       const result = await markOpportunityWon(opCtx, {
         opportunityId,
-        amountUsd:
-          body.amountUsd !== undefined ? Number(body.amountUsd) : undefined,
-        reviewRating:
-          body.reviewRating !== undefined
-            ? Number(body.reviewRating)
-            : undefined,
+        amountUsd,
+        reviewRating,
         actor: typeof body.actor === "string" ? body.actor : undefined,
       });
       return jsonWithSession({ ok: true, ...result }, session);
