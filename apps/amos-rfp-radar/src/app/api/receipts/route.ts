@@ -7,6 +7,13 @@ import {
 } from "../../../lib/amos.ts";
 import { ensureOrgInitialized } from "../../../lib/store.ts";
 
+function parseLimitParam(raw: string | null, max = 500): number {
+  if (raw === null || raw.trim() === "") return 50;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.min(Math.floor(parsed), max);
+}
+
 export async function GET(request: Request): Promise<Response> {
   try {
     const session = await resolveRequestSession(request);
@@ -15,7 +22,7 @@ export async function GET(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const operation = url.searchParams.get("operation") || undefined;
     const limitParam = url.searchParams.get("limit");
-    const limit = limitParam ? Number(limitParam) : 50;
+    const limit = parseLimitParam(limitParam);
 
     const receipts = await listReceipts(getDb(), session.orgId, {
       operation,

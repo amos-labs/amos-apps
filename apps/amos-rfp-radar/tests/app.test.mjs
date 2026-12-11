@@ -757,3 +757,170 @@ describe("platform liveness, schema recovery, health resilience & security heade
     assert.equal(body.error, "health_check_failed");
   });
 });
+
+describe("Input Validation & Error Handling Hardening", () => {
+  const HARDENING_HEADERS = { "X-Amos-Sandbox-Session": "sess_rfp_hardening_1" };
+
+  beforeEach(setupFreshDb);
+  afterEach(cleanupTempDir);
+
+  it("rejects out-of-range/NaN fitScore and ?minFit=400 with 400", async () => {
+    for (const bad of [101, -5]) {
+      const res = await rfpsPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/rfps",
+          "POST",
+          {
+            title: "Invalid Fit Score Solicitation",
+            agency: "City of Test",
+            jurisdiction: "municipal",
+            naicsCode: "541512",
+            estimatedValueUsd: 100000,
+            fitScore: bad,
+          },
+          HARDENING_HEADERS
+        )
+      );
+      assert.equal(
+        res.status,
+        400,
+        `expected 400 for fitScore ${String(bad)}`
+      );
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /fitScore/);
+    }
+    // NaN is not JSON-serializable: it round-trips as null, which the
+    // route treats as "omitted" rather than a NaN score.
+    {
+      const res = await rfpsPost(
+        makeJsonRequest(
+          "http://localhost:3000/api/rfps",
+          "POST",
+          {
+            title: "NaN Fit Score Solicitation",
+            agency: "City of Test",
+            jurisdiction: "municipal",
+            naicsCode: "541512",
+            estimatedValueUsd: 100000,
+            fitScore: Number.NaN,
+          },
+          HARDENING_HEADERS
+        )
+      );
+      assert.equal(res.status, 201);
+      const body = await res.json();
+      assert.equal(
+        body.rfp.fitScore,
+        0,
+        "NaN fitScore serializes to null and defaults to 0"
+      );
+    }
+    for (const badMinFit of ["400", "-1", "abc"]) {
+      const res = await rfpsGet(
+        new Request(
+          `http://localhost:3000/api/rfps?minFit=${encodeURIComponent(badMinFit)}`
+        )
+      );
+      assert.equal(res.status, 400, `expected 400 for minFit=${badMinFit}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /minFit/);
+    }
+  });
+
+  it("rejects prototype-key ids and invalid approval decisions with 400", async () => {
+    // "not found" ids (including prototype keys like "constructor", which
+    // can never collide with a stored record) surface as 404, not 400.
+    for (const bad of ["constructor", "__proto__", "toString"]) {
+      const res = await approvalsPatch(
+        makeJsonRequest(
+          "http://localhost:3000/api/approvals",
+          "PATCH",
+          { id: bad, decision: "approved" },
+          HARDENING_HEADERS
+        )
+      );
+      assert.equal(res.status, 404, `expected 404 for id ${bad}`);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+    }
+    const created = await rfpsPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/rfps",
+        "POST",
+        {
+          title: "Hardening Go/No-Go RFP",
+          agency: "City of Test",
+          jurisdiction: "municipal",
+          naicsCode: "541512",
+          estimatedValueUsd: 100000,
+          fitScore: 80,
+        },
+        HARDENING_HEADERS
+      )
+    );
+    assert.equal(created.status, 201);
+    const { rfp } = await created.json();
+    const queued = await approvalsPost(
+      makeJsonRequest(
+        "http://localhost:3000/api/approvals",
+        "POST",
+        { rfpId: rfp.id },
+        HARDENING_HEADERS
+      )
+    );
+    assert.equal(queued.status, 201);
+    const approvalId = (await queued.json()).approval.id;
+    for (const bad of ["constructor", "maybe", ""]) {
+      const res = await approvalsPatch(
+        makeJsonRequest(
+          "http://localhost:3000/api/approvals",
+          "PATCH",
+          { id: approvalId, decision: bad },
+          HARDENING_HEADERS
+        )
+      );
+      assert.equal(
+        res.status,
+        400,
+        `expected 400 for decision ${JSON.stringify(bad)}`
+      );
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.match(body.error, /decision/);
+    }
+  });
+
+  it("guards null/array/scalar JSON bodies with 400", async () => {
+    for (const payload of ["null", "[1,2,3]", '"scalar"', "42"]) {
+      const rfpsReq = new Request("http://localhost:3000/api/rfps", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...HARDENING_HEADERS,
+        },
+        body: payload,
+      });
+      const rfpsRes = await rfpsPost(rfpsReq);
+      assert.equal(rfpsRes.status, 400, `expected 400 for body ${payload}`);
+      assert.equal((await rfpsRes.json()).ok, false);
+
+      const approvalsReq = new Request("http://localhost:3000/api/approvals", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...HARDENING_HEADERS,
+        },
+        body: payload,
+      });
+      const approvalsRes = await approvalsPatch(approvalsReq);
+      assert.equal(
+        approvalsRes.status,
+        400,
+        `expected 400 for approvals body ${payload}`
+      );
+      assert.equal((await approvalsRes.json()).ok, false);
+    }
+  });
+});

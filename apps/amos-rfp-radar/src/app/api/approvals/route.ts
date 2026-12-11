@@ -17,6 +17,53 @@ import {
   queueGoNoGoBrief,
 } from "../../../lib/store.ts";
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return (
+    typeof v === "object" && v !== null && !Array.isArray(v) &&
+    Object.getPrototypeOf(v) === Object.prototype
+  );
+}
+
+async function readJsonBody(
+  request: Request
+): Promise<Record<string, unknown> | null> {
+  const raw = await request.text();
+  if (!raw.trim()) {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return isPlainObject(parsed) ? parsed : null;
+}
+
+function parseLimitParam(raw: string | null, max = 500): number {
+  if (raw === null || raw.trim() === "") return 50;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.min(Math.floor(parsed), max);
+}
+
+function mapDecision(
+  rawDecision: string
+): "approved" | "denied" | "archive" | null {
+  switch (rawDecision) {
+    case "approved":
+    case "approve":
+      return "approved";
+    case "denied":
+    case "deny":
+      return "denied";
+    case "archive":
+      return "archive";
+    default:
+      return null;
+  }
+}
+
 const VALID_STATUSES: ApprovalStatus[] = [
   "pending",
   "approved",
@@ -37,7 +84,7 @@ export async function GET(request: Request): Promise<Response> {
       statusParam && VALID_STATUSES.includes(statusParam as ApprovalStatus)
         ? (statusParam as ApprovalStatus)
         : undefined;
-    const limit = limitParam ? Number(limitParam) : 50;
+    const limit = parseLimitParam(limitParam);
 
     const approvals = await listApprovalRequests(getDb(), session.orgId, {
       status,
@@ -72,7 +119,15 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const session = await resolveRequestSession(request);
     await ensureOrgInitialized(session.orgId, session.tenantId);
-    const body = (await request.json()) as Record<string, unknown>;
+    const rawBody = await readJsonBody(request);
+    if (!rawBody) {
+      return jsonWithSession(
+        { ok: false, error: "Request body must be a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
+    const body = rawBody;
 
     if (typeof body.rfpId === "string" && body.rfpId.trim()) {
       const queued = await queueGoNoGoBrief(
@@ -179,7 +234,15 @@ export async function PATCH(request: Request): Promise<Response> {
     const session = await resolveRequestSession(request);
     await ensureOrgInitialized(session.orgId, session.tenantId);
 
-    const body = (await request.json()) as Record<string, unknown>;
+    const rawBody = await readJsonBody(request);
+    if (!rawBody) {
+      return jsonWithSession(
+        { ok: false, error: "Request body must be a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
+    const body = rawBody;
     const id =
       typeof body.id === "string"
         ? body.id.trim()
@@ -199,13 +262,8 @@ export async function PATCH(request: Request): Promise<Response> {
 
     const rawDecision =
       typeof body.decision === "string" ? body.decision.trim() : "";
-    if (
-      rawDecision !== "approved" &&
-      rawDecision !== "approve" &&
-      rawDecision !== "denied" &&
-      rawDecision !== "deny" &&
-      rawDecision !== "archive"
-    ) {
+    const mappedDecision = mapDecision(rawDecision);
+    if (mappedDecision === null) {
       return jsonWithSession(
         {
           ok: false,
@@ -239,11 +297,6 @@ export async function PATCH(request: Request): Promise<Response> {
         ? (body.editedPayload as Record<string, unknown>)
         : undefined;
 
-    const normalizedDecision =
-      rawDecision === "approved" || rawDecision === "approve"
-        ? "approved"
-        : "denied";
-
     const resolved = await decideGoNoGoBrief(
       {
         orgId: session.orgId,
@@ -252,7 +305,7 @@ export async function PATCH(request: Request): Promise<Response> {
         authHeaders: session.authHeaders,
       },
       id,
-      normalizedDecision,
+      mappedDecision,
       {
         decidedBy: actor,
         decisionNote: rationale,

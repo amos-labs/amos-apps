@@ -15,6 +15,50 @@ import {
   type Jurisdiction,
 } from "../../../lib/store.ts";
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return (
+    typeof v === "object" && v !== null && !Array.isArray(v) &&
+    Object.getPrototypeOf(v) === Object.prototype
+  );
+}
+
+async function readJsonBody(
+  request: Request
+): Promise<Record<string, unknown> | null> {
+  const raw = await request.text();
+  if (!raw.trim()) {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return isPlainObject(parsed) ? parsed : null;
+}
+
+function parseScoreParam(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return null;
+  }
+  return value >= 0 && value <= 100 ? value : null;
+}
+
+function parseMinFitParam(raw: string | null): number | null | "invalid" {
+  if (raw === null || raw.trim() === "") return null;
+  const parsed = Number(raw);
+  if (parseScoreParam(parsed) === null) return "invalid";
+  return parsed;
+}
+
+function parseLimitParam(raw: string | null, max = 500): number {
+  if (raw === null || raw.trim() === "") return 50;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.min(Math.floor(parsed), max);
+}
+
 export async function GET(request: Request): Promise<Response> {
   try {
     const session = await resolveRequestSession(request);
@@ -23,8 +67,17 @@ export async function GET(request: Request): Promise<Response> {
     const stage = url.searchParams.get("stage");
     const search = url.searchParams.get("search");
     const minFitRaw = url.searchParams.get("minFit");
+    const limitParam = url.searchParams.get("limit");
     const onlyAmendments = url.searchParams.get("onlyAmendments") === "true";
-    const minFit = minFitRaw ? Number(minFitRaw) : null;
+    const minFit = parseMinFitParam(minFitRaw);
+    if (minFit === "invalid") {
+      return jsonWithSession(
+        { ok: false, error: "minFit must be a number between 0 and 100." },
+        session,
+        { status: 400 }
+      );
+    }
+    const limit = parseLimitParam(limitParam);
 
     const state = await getWorkspaceState(session.orgId, {
       jurisdiction,
@@ -38,17 +91,19 @@ export async function GET(request: Request): Promise<Response> {
       {
         ok: true,
         ...state,
+        rfps: state.rfps.slice(0, limit),
       },
       session
     );
-  } catch (err) {
-    if (err instanceof AmosAuthError) {
-      return err.toResponse();
+  } catch (error) {
+    if (error instanceof AmosAuthError) {
+      return error.toResponse();
     }
     return Response.json(
       {
         ok: false,
-        error: err instanceof Error ? err.message : "Failed to load RFP radar",
+        error:
+          error instanceof Error ? error.message : "Failed to load RFP radar",
       },
       { status: 500 }
     );
@@ -58,7 +113,15 @@ export async function GET(request: Request): Promise<Response> {
 export async function POST(request: Request): Promise<Response> {
   try {
     const session = await resolveRequestSession(request);
-    const body = (await request.json()) as Record<string, unknown>;
+    const rawBody = await readJsonBody(request);
+    if (!rawBody) {
+      return jsonWithSession(
+        { ok: false, error: "Request body must be a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
+    const body = rawBody;
     const validJurisdictions: Jurisdiction[] = [
       "federal",
       "state",
@@ -74,6 +137,27 @@ export async function POST(request: Request): Promise<Response> {
       ? (jurisdictionRaw as Jurisdiction)
       : "federal";
 
+    const estimatedValueUsd = Number(body.estimatedValueUsd);
+    if (!Number.isFinite(estimatedValueUsd) || estimatedValueUsd < 0) {
+      return jsonWithSession(
+        { ok: false, error: "estimatedValueUsd must be a finite number >= 0." },
+        session,
+        { status: 400 }
+      );
+    }
+    if (body.fitScore !== undefined) {
+      const fitScore = parseScoreParam(Number(body.fitScore));
+      if (fitScore === null) {
+        return jsonWithSession(
+          {
+            ok: false,
+            error: "fitScore must be a finite number between 0 and 100.",
+          },
+          session,
+          { status: 400 }
+        );
+      }
+    }
     const result = await addSolicitation(
       {
         orgId: session.orgId,
@@ -130,7 +214,15 @@ export async function POST(request: Request): Promise<Response> {
 export async function PATCH(request: Request): Promise<Response> {
   try {
     const session = await resolveRequestSession(request);
-    const body = (await request.json()) as Record<string, unknown>;
+    const rawBody = await readJsonBody(request);
+    if (!rawBody) {
+      return jsonWithSession(
+        { ok: false, error: "Request body must be a JSON object." },
+        session,
+        { status: 400 }
+      );
+    }
+    const body = rawBody;
     const action = typeof body.action === "string" ? body.action : "";
     const actor = typeof body.actor === "string" ? body.actor : undefined;
     const opCtx = {
