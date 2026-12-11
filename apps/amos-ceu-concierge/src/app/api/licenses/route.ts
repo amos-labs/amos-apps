@@ -129,7 +129,7 @@ export async function POST(request: Request): Promise<Response> {
           !topic ||
           typeof topic !== "object" ||
           typeof (topic as { topic?: unknown }).topic !== "string" ||
-          !(topic as { topic?: string }).topic.trim() ||
+          !(topic as { topic: string }).topic.trim() ||
           !isValidPositiveHours((topic as { requiredHours?: unknown }).requiredHours)
         ) {
           return jsonWithSession(
